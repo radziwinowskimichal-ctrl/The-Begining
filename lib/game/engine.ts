@@ -1,0 +1,2516 @@
+import type {
+  BuildingId,
+  CombatPreview,
+  EraId,
+  Faction,
+  FactionId,
+  GameState,
+  HexCoord,
+  ImprovementType,
+  Language,
+  ProductionItem,
+  ScoreBreakdown,
+  Settlement,
+  SparkId,
+  Tile,
+  Unit,
+  UnitType,
+  VictoryType,
+  VisualEffectsBus,
+  Yields,
+} from './types';
+import {
+  BUILDINGS,
+  DIFFICULTIES,
+  ERAS,
+  getEffectiveBuildingDef,
+  getEffectiveUnitDef,
+  getTribeBuildingMod,
+  getTribeUnitMod,
+  MAP_SIZES,
+  SPARK_MAP,
+  SPARKS,
+  TRAINABLE_UNITS,
+  UNITS,
+  type SparkDef,
+} from './data';
+import {
+  computeUnitReach,
+  findLandPath,
+  getHexesInRange,
+  getNeighbors,
+  hexDist,
+  hexKey,
+  isHostileTo,
+  isPassableLand,
+  planRoutes,
+  type MarchStep,
+} from './hex';
+import { fmt, getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from './i18n';
+import { getUnitVision, nextCityName, recomputePlayerVisibility, revealAround } from './mapGen';
+
+function allocId(state: GameState, prefix: string): string {
+  return `${prefix}_${state.nextEntityId++}`;
+}
+
+export function getSettlementMaxPop(state: GameState, settlement: Settlement): number {
+  const faction = state.factions[settlement.ownerId];
+  let cap = ERAS[faction.era].maxPop;
+  for (const bId of settlement.buildings) {
+    cap += getEffectiveBuildingDef(faction.presetId, bId).popCapBonus ?? 0;
+  }
+  return cap;
+}
+
+export function getSettlementCount(state: GameState, fid: FactionId): number {
+  return state.settlements.filter((s) => s.ownerId === fid).length;
+}
+
+export function getMaxSettlements(state: GameState, fid: FactionId): number {
+  return ERAS[state.factions[fid].era].maxSettlements;
+}
+
+export function getSparkCost(faction: Faction, sparkId: SparkId): number {
+  const base = SPARK_MAP[sparkId].cost;
+  return faction.eurekas.includes(sparkId) ? Math.max(6, Math.round(base * 0.7)) : base;
+}
+
+export function getTechPrerequisites(id: SparkId): SparkId[] {
+  return SPARK_MAP[id]?.requires ?? [];
+}
+
+export function getMissingTechPrerequisites(faction: Faction, id: SparkId): SparkId[] {
+  return getTechPrerequisites(id).filter((req) => !faction.sparks.includes(req));
+}
+
+export function canUnlockSpark(faction: Faction, id: SparkId): boolean {
+  const def = SPARK_MAP[id];
+  if (!def) return false;
+  return def.era <= faction.era
+    && !faction.sparks.includes(id)
+    && getMissingTechPrerequisites(faction, id).length === 0
+    && faction.lore >= getSparkCost(faction, id);
+}
+
+/** Transitive prerequisites, oldest first. Used by the AI and legacy-save repair. */
+export function getTechPrerequisiteChain(id: SparkId): SparkId[] {
+  const ordered: SparkId[] = [];
+  const visiting = new Set<SparkId>();
+  const visit = (current: SparkId) => {
+    if (visiting.has(current) || !SPARK_MAP[current]) return;
+    visiting.add(current);
+    for (const prerequisite of getTechPrerequisites(current)) visit(prerequisite);
+    if (!ordered.includes(current)) ordered.push(current);
+  };
+  visit(id);
+  return ordered.filter((tech) => tech !== id);
+}
+
+/** Keep saves from before prerequisites valid by restoring the missing links. */
+export function normalizeResearch(faction: Faction): void {
+  faction.sparks = faction.sparks.filter((id) => Boolean(SPARK_MAP[id]));
+  const owned = new Set(faction.sparks);
+  const add = (id: SparkId) => {
+    if (!SPARK_MAP[id]) return;
+    for (const prerequisite of getTechPrerequisites(id)) {
+      if (!SPARK_MAP[prerequisite]) continue;
+      if (!owned.has(prerequisite)) {
+        owned.add(prerequisite);
+        faction.sparks.push(prerequisite);
+      }
+      add(prerequisite);
+    }
+  };
+  for (const id of [...faction.sparks]) add(id);
+}
+
+export function getGoldPrice(faction: Faction, base: number | undefined) {
+  return base && faction.sparks.includes('coinage') ? Math.round(base * 0.8) : base;
+}
+
+function getMaxMoves(faction: Faction, type: UnitType): number {
+  const def = getEffectiveUnitDef(faction.presetId, type);
+  let moves = def.moves;
+  if (type === 'caravan' && faction.sparks.includes('wheel')) moves++;
+  if (def.canFound && faction.sparks.includes('hideworking')) moves++;
+  return moves;
+}
+
+export function getTileYields(tile: Tile, faction?: Faction): Yields {
+  const y: Yields = { food: 0, prod: 0, lore: 0, gold: 0 };
+  switch (tile.terrain) {
+    case 'plains':
+      y.food = 2;
+      break;
+    case 'forest':
+      y.food = 1;
+      y.prod = 2;
+      break;
+    case 'hills':
+      y.prod = 2;
+      if (faction?.sparks.includes('bronze_work')) y.prod += 1;
+      break;
+    case 'coast':
+      y.food = 1;
+      y.gold = 1;
+      if (faction?.sparks.includes('sailing')) {
+        y.food += 2;
+        y.gold += 2;
+      }
+      break;
+    case 'mountain':
+      y.lore = 1;
+      break;
+    default:
+      break;
+  }
+
+  if (tile.hasRiver && tile.terrain !== 'water' && tile.terrain !== 'coast' && tile.terrain !== 'mountain') {
+    y.food += 1;
+  }
+
+  switch (tile.resource) {
+    case 'berries':
+      y.food += 2;
+      break;
+    case 'wheat':
+      y.food += 2;
+      break;
+    case 'mammoth':
+      y.food += 2;
+      y.prod += 1;
+      break;
+    case 'cattle':
+      y.food += 2;
+      y.prod += 1;
+      y.gold += 1;
+      break;
+    case 'stone':
+      y.prod += 2;
+      break;
+    case 'copper':
+      y.prod += 1;
+      y.gold += 2;
+      break;
+    case 'relic':
+      y.lore += 2;
+      break;
+    default:
+      break;
+  }
+
+  switch (tile.improvement) {
+    case 'farm':
+      y.food += 2;
+      if (tile.hasRiver) y.food += 1;
+      if (faction?.sparks.includes('irrigation')) y.food += 2;
+      if (faction?.sparks.includes('calendar')) y.prod += 1;
+      break;
+    case 'pasture':
+      y.food += 1;
+      y.prod += 2;
+      if (faction?.sparks.includes('husbandry')) {
+        y.prod += 1;
+        y.gold += 2;
+      }
+      break;
+    case 'quarry':
+      y.prod += 2;
+      y.gold += 1;
+      break;
+    case 'lumber':
+      y.prod += 2;
+      if (faction?.sparks.includes('carpentry')) y.prod += 1;
+      break;
+    default:
+      break;
+  }
+
+  // Paleolithic wild depletion lowers yield on overworked patches, incentivizing organic migration!
+  if ((!faction || faction.era === 0) && tile.richness < 42 && y.food > 1) {
+    y.food -= 1;
+  }
+
+  return y;
+}
+
+export function getSettlementWorkedTiles(state: GameState, s: Settlement): Tile[] {
+  const f = state.factions[s.ownerId];
+  const centerKey = hexKey(s.q, s.r);
+  const ownedTiles = state.tileKeys
+    .map((k) => state.tiles[k])
+    .filter((t) => t.settlementId === s.id && t.key !== centerKey && t.ownerId === s.ownerId);
+
+  ownedTiles.sort((a, b) => {
+    const ya = getTileYields(a, f);
+    const yb = getTileYields(b, f);
+    const sa = ya.food * 1.35 + ya.prod * 1.25 + ya.lore * 1.4 + ya.gold * 0.9;
+    const sb = yb.food * 1.35 + yb.prod * 1.25 + yb.lore * 1.4 + yb.gold * 0.9;
+    return sb - sa;
+  });
+
+  return ownedTiles.slice(0, s.pop);
+}
+
+export function getWorkedTileKeys(state: GameState, fid: FactionId): Set<string> {
+  const keys = new Set<string>();
+  for (const s of state.settlements) {
+    if (s.ownerId !== fid) continue;
+    for (const t of getSettlementWorkedTiles(state, s)) keys.add(t.key);
+  }
+  return keys;
+}
+
+export function getSettlementYields(state: GameState, s: Settlement): Yields {
+  const f = state.factions[s.ownerId];
+  const y: Yields = {
+    food: 2 + (s.isCapital && f.presetId === 'sylvanii' ? 1 : 0) + (f.sparks.includes('grain') ? 1 : 0),
+    prod: 2 + f.era + (f.presetId === 'ferran' ? 1 : 0),
+    lore: 1 + (s.isCapital ? 1 : 0) + Math.floor(s.pop * 0.35),
+    gold: f.era >= 2 ? 2 : f.era === 1 ? 1 : 0,
+  };
+
+  // Work the best N owned non-center tiles up to settlement pop
+  const centerKey = hexKey(s.q, s.r);
+  const worked = getSettlementWorkedTiles(state, s);
+  for (const t of worked) {
+    const ty = getTileYields(t, f);
+    y.food += ty.food;
+    y.prod += ty.prod;
+    y.lore += ty.lore;
+    y.gold += ty.gold;
+  }
+
+  // Camp center river warmth
+  const centerTile = state.tiles[centerKey];
+  if (centerTile?.hasRiver) y.food += 1;
+  if (f.sparks.includes('watermill') && (centerTile?.hasRiver || s.buildings.includes('aqueduct'))) {
+    y.prod += 4;
+  }
+
+  // Buildings & Wonders
+  for (const bId of s.buildings) {
+    const by = getEffectiveBuildingDef(f.presetId, bId).yields;
+    if (bId === 'granary' && f.sparks.includes('calendar')) y.food += 2;
+    y.food += by.food ?? 0;
+    y.prod += by.prod ?? 0;
+    y.lore += by.lore ?? 0;
+    y.gold += by.gold ?? 0;
+  }
+
+  // Connected Trade Routes
+  const wheelBonus = f.sparks.includes('wheel') ? 2 : 0;
+  let connected = false;
+  for (const tr of state.tradeRoutes) {
+    if (tr.ownerId !== s.ownerId) continue;
+    if (tr.fromId === s.id || tr.toId === s.id) {
+      connected = true;
+      y.gold += tr.goldPerTurn + wheelBonus;
+      y.food += tr.foodPerTurn;
+      y.prod += tr.prodPerTurn;
+      y.lore += tr.lorePerTurn ?? 0;
+    }
+  }
+  if (connected && f.sparks.includes('weights')) {
+    y.prod += 2;
+    y.lore += 1;
+  }
+
+  // Grand Forum doubles trade bonus glow slightly via generous extra multiplier
+  if (s.buildings.includes('wonder_forum')) {
+    y.gold += Math.round(y.gold * 0.35);
+  }
+
+  // Paleolithic camp slowly drops fertility if stationary many turns without migrating
+  if (f.era === 0 && centerTile && centerTile.richness < 45) {
+    y.food = Math.max(1, y.food - 1);
+  }
+
+  // Slight difficulty multiplier for AI rivals
+  if (f.isAI && f.id !== 'wild') {
+    const mult = DIFFICULTIES[state.config.difficulty].aiYieldMult;
+    y.food = Math.max(1, Math.round(y.food * mult));
+    y.prod = Math.max(1, Math.round(y.prod * mult));
+    y.lore = Math.max(1, Math.round(y.lore * mult));
+    y.gold = Math.max(0, Math.round(y.gold * mult));
+  }
+
+  return y;
+}
+
+export function getFactionIncome(state: GameState, fid: FactionId): Yields {
+  const f = state.factions[fid];
+  const total: Yields = {
+    food: 0,
+    prod: 0,
+    lore: (f.presetId === 'solarii' ? 1 : 0) + (f.sparks.includes('fire') ? 1 : 0),
+    gold: 0,
+  };
+  for (const s of state.settlements) {
+    if (s.ownerId !== fid) continue;
+    const sy = getSettlementYields(state, s);
+    total.food += sy.food;
+    total.prod += sy.prod;
+    total.lore += sy.lore;
+    total.gold += sy.gold;
+  }
+  // Active diplomatic trade pacts
+  if (fid === 'player') {
+    for (const rid of ['rival_1', 'rival_2'] as FactionId[]) {
+      const rf = state.factions[rid];
+      if (!rf.eliminated && rf.diplomacy === 'trade') {
+        total.lore += 2;
+        total.gold += 3;
+      }
+    }
+  } else if (f.diplomacy === 'trade' && !f.eliminated) {
+    total.lore += 2;
+    total.gold += 3;
+  }
+  return total;
+}
+
+export function getUnitCombatStrength(state: GameState, unit: Unit, ranged = false): number {
+  const f = state.factions[unit.ownerId];
+  const def = getEffectiveUnitDef(f && f.id !== 'wild' ? f.presetId : undefined, unit.type);
+  let str = ranged ? def.ranged ?? def.strength : def.strength;
+  if (str <= 0) return 0;
+
+  if (f && f.id !== 'wild') {
+    if (f.presetId === 'ferran') str += 3;
+    if (f.sparks.includes('flint') && (unit.type === 'hunter' || unit.type === 'forager')) {
+      str += 4;
+    }
+    if (f.sparks.includes('iron_craft') && !def.isCivilian) {
+      str += 5;
+    }
+  }
+  str += (unit.level - 1) * 3;
+  // Wounded units fight slightly softer (never below 65%)
+  const hpFactor = 0.65 + 0.35 * (unit.hp / unit.maxHp);
+  return Math.max(2, str * hpFactor);
+}
+
+export function getTileDefensePct(tile: Tile | undefined, fortified: boolean): number {
+  let pct = 0;
+  if (tile?.terrain === 'forest') pct += 20;
+  if (tile?.terrain === 'hills') pct += 30;
+  if (fortified) pct += 30;
+  return pct;
+}
+
+export function previewCombat(state: GameState, attacker: Unit, target: Unit): CombatPreview {
+  const atkFaction = state.factions[attacker.ownerId];
+  const def = getEffectiveUnitDef(atkFaction?.id !== 'wild' ? atkFaction?.presetId : undefined, attacker.type);
+  const isRanged = Boolean(def.ranged && def.range && def.range > 1);
+  const targetTile = state.tiles[hexKey(target.q, target.r)];
+  const atkTile = state.tiles[hexKey(attacker.q, attacker.r)];
+  const defBonusPct = getTileDefensePct(targetTile, target.fortified);
+
+  const atkStr = getUnitCombatStrength(state, attacker, isRanged);
+  const targetIsCivilian = UNITS[target.type].strength === 0;
+  const defStr = targetIsCivilian
+    ? 2
+    : getUnitCombatStrength(state, target, false) * (1 + defBonusPct / 100);
+
+  const ratio = atkStr / Math.max(3, defStr);
+  const defenderDamage = targetIsCivilian
+    ? target.hp
+    : Math.max(7, Math.min(90, Math.round(24 * Math.pow(ratio, 0.78))));
+
+  const atkDefPct = getTileDefensePct(atkTile, false);
+  const attackerDamage =
+    isRanged || targetIsCivilian
+      ? 0
+      : Math.max(3, Math.min(55, Math.round(16 * Math.pow(1 / Math.max(0.25, ratio), 0.72) * (1 - atkDefPct / 220))));
+
+  return {
+    attackerDamage,
+    defenderDamage,
+    defenseBonusPct: defBonusPct,
+    willKill: defenderDamage >= target.hp,
+  };
+}
+
+export function canAdvanceEra(faction: Faction): boolean {
+  if (faction.era >= 3) return false;
+  const def = ERAS[faction.era];
+  const ownedInEra = faction.sparks.filter((id) => SPARK_MAP[id].era === faction.era).length;
+  const hasCatalyst = !def.catalystSpark || faction.sparks.includes(def.catalystSpark);
+  return hasCatalyst && ownedInEra >= def.sparksRequiredToAdvance;
+}
+
+export function getConnectedCityCount(state: GameState, fid: FactionId): number {
+  const cities = state.settlements.filter((s) => s.ownerId === fid);
+  if (cities.length === 0) return 0;
+  const routes = state.tradeRoutes.filter((r) => r.ownerId === fid);
+  const connected = new Set<string>();
+  for (const r of routes) {
+    connected.add(r.fromId);
+    connected.add(r.toId);
+  }
+  return connected.size;
+}
+
+export function isWonderBuiltAnywhere(state: GameState, bId: BuildingId): boolean {
+  return state.settlements.some((s) => s.buildings.includes(bId));
+}
+
+export function computeScore(state: GameState, fid: FactionId): ScoreBreakdown {
+  const f = state.factions[fid];
+  const mySettlements = state.settlements.filter((s) => s.ownerId === fid);
+  const totalPop = mySettlements.reduce((sum, s) => sum + s.pop, 0);
+  const settlements = mySettlements.length * 45 + totalPop * 26;
+
+  const eraAndSparks = f.era * 115 + f.sparks.length * 32
+    + (f.sparks.includes('philosophy') ? 150 : 0)
+    + (f.sparks.includes('theatre') ? mySettlements.length * 35 : 0);
+
+  let ownedCount = 0;
+  let improvedCount = 0;
+  for (const k of state.tileKeys) {
+    const t = state.tiles[k];
+    if (t.ownerId === fid) {
+      ownedCount++;
+      if (t.improvement) improvedCount++;
+    }
+  }
+  const territory = ownedCount * 4 + improvedCount * 18;
+
+  const routes = state.tradeRoutes.filter((r) => r.ownerId === fid).length;
+  const tradePacts =
+    fid === 'player'
+      ? (['rival_1', 'rival_2'] as FactionId[]).filter((r) => state.factions[r].diplomacy === 'trade').length
+      : f.diplomacy === 'trade'
+      ? 1
+      : 0;
+  const tradeAndGold = routes * 55 + tradePacts * 35 + Math.floor(f.gold * 0.28);
+
+  let buildingScore = 0;
+  for (const s of mySettlements) {
+    for (const bId of s.buildings) {
+      buildingScore += getEffectiveBuildingDef(f.presetId, bId).scoreBonus ?? 15;
+    }
+  }
+  const glory = f.stats.combatWins * 14 + f.stats.relicsClaimed * 20;
+  const wondersAndGlory = buildingScore + glory;
+
+  return {
+    settlements,
+    eraAndSparks,
+    territory,
+    tradeAndGold,
+    wondersAndGlory,
+    total: settlements + eraAndSparks + territory + tradeAndGold + wondersAndGlory,
+  };
+}
+
+function grantEureka(
+  state: GameState,
+  fid: FactionId,
+  sparkId: SparkId,
+  lang: Language,
+  fx?: VisualEffectsBus,
+  coord?: HexCoord
+): void {
+  const f = state.factions[fid];
+  if (f.sparks.includes(sparkId) || f.eurekas.includes(sparkId)) return;
+  f.eurekas.push(sparkId);
+  if (fid === 'player' && SPARK_MAP[sparkId].era <= f.era) {
+    const L = LOCALES[lang];
+    fx?.onSfx?.('eureka');
+    fx?.onToast?.(fmt(L.toastEureka, L.sparks[sparkId].name), 'gold');
+    if (coord) {
+      fx?.onFloat?.(coord, L.floatEureka, '#ffe066', 1.15);
+      fx?.onBurst?.(coord, 'sparkle');
+    }
+  }
+}
+
+export function evaluateEurekas(state: GameState, fid: FactionId, lang: Language, fx?: VisualEffectsBus, coord?: HexCoord): void {
+  if (fid === 'wild') return;
+  const f = state.factions[fid];
+  const st = f.stats;
+  const myCities = state.settlements.filter((s) => s.ownerId === fid);
+  const maxPop = myCities.reduce((m, s) => Math.max(m, s.pop), 0);
+  const hasBuilding = (id: BuildingId) => myCities.some((city) => city.buildings.includes(id));
+  const territory = state.tileKeys.map((key) => state.tiles[key]).filter((tile) => tile.ownerId === fid);
+
+  // Derive milestones from existing saves as well as new actions. Discounts
+  // earned ahead of their era stay in the codex without triggering early popups.
+  const earned: Record<SparkId, boolean> = {
+    fire: st.forageCount + st.huntCount >= 2,
+    basketry: st.forageCount >= 4,
+    tracking: st.tilesMoved >= 6,
+    flint: st.visitedStoneOrHill,
+    hideworking: hasBuilding('drying_rack'),
+    grain: st.foragedRiverOrPlains,
+    pottery: st.farmsBuilt >= 1,
+    irrigation: st.farmsBuilt >= 2,
+    husbandry: territory.some((t) => t.improvement === 'pasture'),
+    megaliths: maxPop >= 3 || st.relicsClaimed >= 1,
+    carpentry: territory.some((t) => t.improvement === 'lumber'),
+    bronze_work: st.quarriesBuilt >= 1,
+    wheel: st.tilesMoved >= 18,
+    sailing: territory.filter((t) => t.terrain === 'coast').length >= 2,
+    calendar: maxPop >= 5,
+    writing: st.metRival || hasBuilding('megalith'),
+    weights: st.routesCreated >= 1,
+    masonry: myCities.length >= 2 || st.routesCreated >= 1,
+    iron_craft: st.combatWins >= 3,
+    coinage: f.gold >= 150,
+    watermill: hasBuilding('aqueduct'),
+    architecture: maxPop >= 6,
+    theatre: hasBuilding('academy'),
+    philosophy: st.wondersBuilt >= 1 || f.sparks.length >= 8,
+  };
+  for (const { id } of SPARKS) {
+    if (earned[id]) grantEureka(state, fid, id, lang, fx, coord);
+  }
+}
+
+export function checkFirstContacts(state: GameState, lang: Language, fx?: VisualEffectsBus): void {
+  const player = state.factions.player;
+  for (const rid of ['rival_1', 'rival_2'] as FactionId[]) {
+    const rf = state.factions[rid];
+    if (rf.eliminated || rf.diplomacy !== 'unmet') continue;
+    const seenUnit = state.units.some((u) => u.ownerId === rid && state.tiles[hexKey(u.q, u.r)]?.vis === 2);
+    const seenCity = state.settlements.some((s) => s.ownerId === rid && state.tiles[hexKey(s.q, s.r)]?.vis === 2);
+    if (seenUnit || seenCity) {
+      rf.diplomacy = 'peace';
+      rf.relation = state.config.difficulty === 'peaceful' ? 35 : state.config.difficulty === 'fierce' ? -5 : 15;
+      player.stats.metRival = true;
+      rf.stats.metRival = true;
+      const L = LOCALES[lang];
+      fx?.onSfx?.('diplomacy');
+      fx?.onToast?.(fmt(L.toastRivalMet, rf.name), 'info');
+      evaluateEurekas(state, 'player', lang, fx);
+      state.activeDiplomacyFactionId = rid;
+    }
+  }
+}
+
+function claimRelicIfPresent(state: GameState, unit: Unit, lang: Language, fx?: VisualEffectsBus): void {
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  if (!tile || tile.resource !== 'relic' || unit.ownerId === 'wild') return;
+  tile.resource = undefined;
+  tile.popAnim = performance.now();
+  const f = state.factions[unit.ownerId];
+  f.stats.relicsClaimed++;
+
+  const roll = Math.abs(state.seed + state.turn * 17 + tile.q * 13 + tile.r * 7) % 3;
+  const L = LOCALES[lang];
+  if (roll === 0) {
+    const gain = 6 + f.era * 5;
+    f.lore += gain;
+    if (unit.ownerId === 'player') {
+      fx?.onFloat?.(unit, `+${gain} ✦`, '#a9d6ff', 1.2);
+      fx?.onToast?.(fmt(L.toastRelicLore, gain), 'gold');
+    }
+  } else if (roll === 1) {
+    const gain = 11 + f.era * 5;
+    const cap = state.settlements.find((s) => s.ownerId === unit.ownerId);
+    if (cap) cap.foodStored += gain;
+    else f.lore += 6;
+    if (unit.ownerId === 'player') {
+      fx?.onFloat?.(unit, `+${gain} 🌾`, '#9ef08a', 1.2);
+      fx?.onToast?.(fmt(L.toastRelicFood, gain), 'emerald');
+    }
+  } else {
+    const gain = 28 + f.era * 14;
+    f.gold += gain;
+    if (unit.ownerId === 'player') {
+      fx?.onFloat?.(unit, `+${gain} ●`, '#ffe066', 1.2);
+      fx?.onToast?.(fmt(L.toastRelicGold, gain), 'gold');
+    }
+  }
+
+  if (unit.ownerId === 'player') {
+    fx?.onSfx?.('relic');
+    fx?.onBurst?.(unit, 'sparkle');
+  }
+  evaluateEurekas(state, unit.ownerId, lang, fx, unit);
+}
+
+function walkSegment(state: GameState, unit: Unit, steps: MarchStep[], lang: Language, fx?: VisualEffectsBus) {
+  const f = state.factions[unit.ownerId];
+  const dest = steps[steps.length - 1];
+  const destKey = hexKey(dest.q, dest.r);
+  unit.fortified = false;
+  for (const step of steps) {
+    if (unit.q !== step.q) unit.facing = step.q > unit.q ? 1 : -1;
+    unit.q = step.q;
+    unit.r = step.r;
+    unit.moves = step.remaining;
+    f.stats.tilesMoved++;
+    const tile = state.tiles[hexKey(step.q, step.r)];
+    if (tile.terrain === 'hills' || tile.resource === 'stone' || tile.resource === 'copper') {
+      f.stats.visitedStoneOrHill = true;
+    }
+    if (unit.ownerId === 'player' && step !== dest) {
+      revealAround(state, step, getUnitVision(state, unit, tile));
+    }
+    claimRelicIfPresent(state, unit, lang, fx);
+  }
+
+  if (unit.ownerId === 'player' || state.tiles[destKey].vis === 2) {
+    fx?.onUnitMove?.(unit.id, steps);
+    fx?.onBurst?.(dest, 'dust');
+    if (unit.ownerId === 'player') fx?.onSfx?.('move');
+  }
+
+  if (unit.ownerId === 'player') {
+    if (state.selectedUnitId === unit.id) state.selectedHexKey = destKey;
+    if (state.tutorialStep === 0) state.tutorialStep = 1;
+    recomputePlayerVisibility(state);
+    checkFirstContacts(state, lang, fx);
+  }
+
+  evaluateEurekas(state, unit.ownerId, lang, fx, dest);
+}
+
+// Used by wildlife, rival tribes and explicit auto-exploration only.
+function moveUnit(state: GameState, unitId: string, dest: HexCoord, lang: Language, fx?: VisualEffectsBus): boolean {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || unit.moves <= 0) return false;
+  const steps = planRoutes(state, unit, false).get(hexKey(dest.q, dest.r));
+  if (!steps) return false;
+  walkSegment(state, unit, steps, lang, fx);
+  return true;
+}
+
+export function cancelOrders(unit: Unit) {
+  delete unit.marchTo;
+  unit.autoExplore = false;
+  unit.fortified = false;
+}
+
+export function orderMarch(
+  state: GameState, unitId: string, destination: string, lang: Language, fx?: VisualEffectsBus
+): boolean {
+  const unit = state.units.find((u) => u.id === unitId && u.ownerId === 'player');
+  if (!unit || state.gameOver) return false;
+  const plan = planRoutes(state, unit).get(destination);
+  if (!plan) return false;
+  cancelOrders(unit);
+  unit.marchTo = destination;
+  advanceMarch(state, unit, lang, fx, plan);
+  return true;
+}
+
+function advanceMarch(state: GameState, unit: Unit, lang: Language, fx?: VisualEffectsBus, initial?: MarchStep[]) {
+  if (!unit.marchTo) return;
+  const L = LOCALES[lang];
+  const plan = initial ?? planRoutes(state, unit).get(unit.marchTo);
+  const today: MarchStep[] = [];
+  let blocked = !plan;
+  for (const step of plan ?? []) {
+    if (step.turn !== state.turn) break;
+    // A unit outside vision may have crossed a road between turns. Never
+    // stack or turn an ordinary move order into an unrequested attack.
+    if (state.units.some((other) => other.q === step.q && other.r === step.r)) {
+      blocked = true;
+      break;
+    }
+    today.push(step);
+  }
+  if (today.length) {
+    walkSegment(state, unit, today, lang, fx);
+    if (!initial && state.selectedUnitId === unit.id) fx?.onFocus?.(unit);
+  }
+  if (blocked || unit.marchTo === hexKey(unit.q, unit.r)) {
+    delete unit.marchTo;
+    if (blocked || !initial) {
+      const uName = getLocalizedUnitInfo(lang, state.factions[unit.ownerId]?.presetId, unit.type).name;
+      fx?.onToast?.(fmt(blocked ? L.routeBlocked : L.routeComplete, uName), blocked ? 'crimson' : 'emerald');
+      if (!blocked) fx?.onBurst?.(unit, 'sparkle');
+    }
+  } else if (!today.length) {
+    fx?.onSfx?.('select');
+  }
+}
+
+function awardXp(state: GameState, unit: Unit, amount: number, lang: Language, fx?: VisualEffectsBus): void {
+  if (unit.ownerId === 'wild' || unit.hp <= 0) return;
+  unit.xp += amount;
+  const threshold = unit.level * 28;
+  if (unit.xp >= threshold && unit.level < 4) {
+    unit.xp -= threshold;
+    unit.level++;
+    unit.maxHp += 10;
+    unit.hp = Math.min(unit.maxHp, unit.hp + 22);
+    if (unit.ownerId === 'player' || state.tiles[hexKey(unit.q, unit.r)]?.vis === 2) {
+      fx?.onFloat?.(unit, LOCALES[lang].floatPromoted, '#ffe066', 1.2);
+      fx?.onBurst?.(unit, 'sparkle');
+      if (unit.ownerId === 'player') fx?.onSfx?.('eureka');
+    }
+  }
+}
+
+export function attackUnit(
+  state: GameState,
+  attackerId: string,
+  targetId: string,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const attacker = state.units.find((u) => u.id === attackerId);
+  const target = state.units.find((u) => u.id === targetId);
+  if (!attacker || !target || attacker.moves <= 0 || attacker.acted) return false;
+  if (!isHostileTo(state, attacker.ownerId, target.ownerId)) return false;
+
+  const atkOwner = state.factions[attacker.ownerId];
+  const def = getEffectiveUnitDef(atkOwner?.id !== 'wild' ? atkOwner?.presetId : undefined, attacker.type);
+  const isRanged = Boolean(def.ranged && def.range && def.range > 1);
+  const dist = hexDist(attacker, target);
+  if (isRanged ? dist > (def.range ?? 2) : dist !== 1) return false;
+
+  if (target.q > attacker.q) attacker.facing = 1;
+  else if (target.q < attacker.q) attacker.facing = -1;
+
+  const prev = previewCombat(state, attacker, target);
+  const jitter = 0.92 + Math.random() * 0.16;
+  const dmgToTarget = Math.max(4, Math.round(prev.defenderDamage * jitter));
+  const dmgToAttacker = prev.attackerDamage > 0 ? Math.max(2, Math.round(prev.attackerDamage * (2 - jitter))) : 0;
+
+  const visible =
+    attacker.ownerId === 'player' ||
+    target.ownerId === 'player' ||
+    state.tiles[hexKey(target.q, target.r)]?.vis === 2;
+
+  const tCoord = { q: target.q, r: target.r };
+  if (visible) {
+    if (isRanged) {
+      const pKind = attacker.type === 'catapult' ? 'boulder' : 'arrow';
+      fx?.onProjectile?.({ q: attacker.q, r: attacker.r }, tCoord, pKind);
+      fx?.onSfx?.(attacker.type === 'catapult' ? 'attack_siege' : 'attack_bow');
+      fx?.onShake?.(attacker.type === 'catapult' ? 9 : 4);
+    } else {
+      fx?.onMeleeAttack?.(attacker.id, tCoord, 1);
+      fx?.onSfx?.('attack_melee');
+      fx?.onShake?.(6);
+    }
+    fx?.onUnitHit?.(target.id, dmgToTarget, tCoord);
+    fx?.onBurst?.(tCoord, 'combat');
+    fx?.onFloat?.(tCoord, `-${dmgToTarget}`, '#ff6b57', 1.15);
+  }
+
+  target.hp -= dmgToTarget;
+  cancelOrders(attacker);
+  attacker.acted = true;
+  attacker.moves = 0;
+
+  const atkFaction = state.factions[attacker.ownerId];
+  if (target.hp <= 0) {
+    state.units = state.units.filter((u) => u.id !== target.id);
+    if (visible) {
+      fx?.onSfx?.('kill');
+      fx?.onBurst?.(tCoord, 'dust');
+    }
+    if (atkFaction && atkFaction.id !== 'wild') {
+      atkFaction.stats.combatWins++;
+      if (target.ownerId === 'wild') atkFaction.stats.huntCount++;
+      if (attacker.ownerId === 'player') state.battlesWonPlayer++;
+
+      const unitMod = getTribeUnitMod(atkFaction.presetId, attacker.type);
+      if (unitMod?.healOnKill && attacker.hp > 0) {
+        attacker.hp = Math.min(attacker.maxHp, attacker.hp + unitMod.healOnKill);
+        if (visible) fx?.onFloat?.(attacker, `+${unitMod.healOnKill} ❤`, '#7ef296', 0.95);
+      }
+
+      // Heroic hunt trophy!
+      if (target.type === 'wild_mammoth') {
+        const cap = state.settlements.find((s) => s.ownerId === attacker.ownerId);
+        if (cap) cap.foodStored += 12;
+        atkFaction.lore += 5;
+        if (attacker.ownerId === 'player') {
+          fx?.onFloat?.(tCoord, '+12 🌾 +5 ✦', '#ffe066', 1.18);
+          fx?.onToast?.(fmt(LOCALES[lang].toastMammothTrophy, 12, 5), 'gold');
+          fx?.onBurst?.(tCoord, 'sparkle');
+        }
+      } else if (target.type === 'wolf') {
+        atkFaction.lore += 2;
+        if (attacker.ownerId === 'player') fx?.onFloat?.(tCoord, '+2 ✦', '#a9d6ff', 1.0);
+      } else if (target.type === 'raider') {
+        atkFaction.gold += 22;
+        atkFaction.lore += 3;
+        if (attacker.ownerId === 'player') fx?.onFloat?.(tCoord, '+22 ● +3 ✦', '#ffe066', 1.05);
+      }
+    }
+
+    // Melee victor advances triumphantly onto cleared hex if no hostile settlement sits there
+    const blockingCity = state.settlements.some((s) => s.q === tCoord.q && s.r === tCoord.r && s.ownerId !== attacker.ownerId);
+    if (!isRanged && !blockingCity) {
+      attacker.q = tCoord.q;
+      attacker.r = tCoord.r;
+      if (visible) fx?.onUnitMove?.(attacker.id, [tCoord]);
+      claimRelicIfPresent(state, attacker, lang, fx);
+      if (attacker.ownerId === 'player') state.selectedHexKey = hexKey(tCoord.q, tCoord.r);
+    }
+
+    awardXp(state, attacker, 16, lang, fx);
+  } else {
+    awardXp(state, attacker, 8, lang, fx);
+    if (dmgToAttacker > 0) {
+      attacker.hp -= dmgToAttacker;
+      if (visible) {
+        fx?.onUnitHit?.(attacker.id, dmgToAttacker, { q: attacker.q, r: attacker.r });
+        fx?.onFloat?.(attacker, `-${dmgToAttacker}`, '#ff9b70', 0.96);
+      }
+      if (attacker.hp <= 0) {
+        state.units = state.units.filter((u) => u.id !== attacker.id);
+        if (state.selectedUnitId === attacker.id) state.selectedUnitId = null;
+        if (visible) fx?.onBurst?.({ q: attacker.q, r: attacker.r }, 'dust');
+        awardXp(state, target, 14, lang, fx);
+      } else {
+        awardXp(state, target, 6, lang, fx);
+      }
+    }
+  }
+
+  if (attacker.ownerId === 'player' || target.ownerId === 'player') {
+    recomputePlayerVisibility(state);
+    evaluateEurekas(state, 'player', lang, fx, tCoord);
+    checkVictoryOrDefeat(state, lang, fx);
+  }
+  return true;
+}
+
+export function attackSettlement(
+  state: GameState,
+  attackerId: string,
+  settlementId: string,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const attacker = state.units.find((u) => u.id === attackerId);
+  const city = state.settlements.find((s) => s.id === settlementId);
+  if (!attacker || !city || attacker.moves <= 0 || attacker.acted) return false;
+  if (!isHostileTo(state, attacker.ownerId, city.ownerId)) return false;
+
+  const atkOwner = state.factions[attacker.ownerId];
+  const def = getEffectiveUnitDef(atkOwner?.id !== 'wild' ? atkOwner?.presetId : undefined, attacker.type);
+  const isRanged = Boolean(def.ranged && def.range && def.range > 1);
+  const dist = hexDist(attacker, city);
+  if (isRanged ? dist > (def.range ?? 2) : dist !== 1) return false;
+
+  const rawAtk = getUnitCombatStrength(state, attacker, isRanged);
+  const siegeMult = attacker.type === 'catapult' ? 1.55 : 1.0;
+  const dmg = Math.max(8, Math.round(rawAtk * 1.15 * siegeMult));
+  const retaliation = isRanged ? 0 : Math.max(6, Math.round(10 + state.factions[city.ownerId].era * 4));
+
+  const cCoord = { q: city.q, r: city.r };
+  const visible =
+    attacker.ownerId === 'player' ||
+    city.ownerId === 'player' ||
+    state.tiles[hexKey(city.q, city.r)]?.vis === 2;
+
+  if (visible) {
+    if (isRanged) {
+      fx?.onProjectile?.(attacker, cCoord, attacker.type === 'catapult' ? 'boulder' : 'arrow');
+      fx?.onSfx?.(attacker.type === 'catapult' ? 'attack_siege' : 'attack_bow');
+      fx?.onShake?.(attacker.type === 'catapult' ? 10 : 5);
+    } else {
+      fx?.onMeleeAttack?.(attacker.id, cCoord, 1.2);
+      fx?.onSfx?.('attack_melee');
+      fx?.onShake?.(7);
+    }
+    fx?.onTileHit?.(cCoord, dmg);
+    fx?.onBurst?.(cCoord, 'combat');
+    fx?.onFloat?.(cCoord, `-${dmg}`, '#ff6b57', 1.22);
+  }
+
+  city.hp -= dmg;
+  attacker.moves = 0;
+  attacker.acted = true;
+  cancelOrders(attacker);
+
+  if (city.hp <= 0 && !isRanged && attacker.ownerId !== 'wild') {
+    const oldOwner = city.ownerId;
+    city.ownerId = attacker.ownerId;
+    city.hp = Math.round(city.maxHp * 0.45);
+    city.pop = Math.max(1, city.pop - 1);
+    city.producing = null;
+    city.productionQueue = [];
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (t.settlementId === city.id) {
+        t.ownerId = attacker.ownerId;
+        t.popAnim = performance.now();
+      }
+    }
+    // Remove severed trade routes belonging to old owner involving this city
+    state.tradeRoutes = state.tradeRoutes.filter(
+      (r) => !(r.ownerId === oldOwner && (r.fromId === city.id || r.toId === city.id))
+    );
+    attacker.q = city.q;
+    attacker.r = city.r;
+    state.factions[attacker.ownerId].stats.combatWins++;
+    if (attacker.ownerId === 'player') {
+      fx?.onSfx?.('found');
+      fx?.onBurst?.(cCoord, 'found');
+      fx?.onShake?.(10);
+      fx?.onToast?.(fmt(LOCALES[lang].toastCityCaptured, city.name), 'gold');
+    }
+
+    // Check if oldOwner eliminated
+    const leftCities = state.settlements.some((s) => s.ownerId === oldOwner);
+    const leftFounders = state.units.some((u) => u.ownerId === oldOwner && UNITS[u.type].canFound);
+    if (!leftCities && !leftFounders && oldOwner !== 'wild') {
+      state.factions[oldOwner].eliminated = true;
+      state.units = state.units.filter((u) => u.ownerId !== oldOwner);
+    }
+    awardXp(state, attacker, 24, lang, fx);
+  } else {
+    if (city.hp <= 0) city.hp = 1; // Ranged bombard knocks to 1 HP for dramatic capture!
+    if (retaliation > 0) {
+      attacker.hp -= retaliation;
+      if (visible) {
+        fx?.onUnitHit?.(attacker.id, retaliation, attacker);
+        fx?.onFloat?.(attacker, `-${retaliation}`, '#ff9b70', 0.95);
+      }
+      if (attacker.hp <= 0) {
+        state.units = state.units.filter((u) => u.id !== attacker.id);
+        if (state.selectedUnitId === attacker.id) state.selectedUnitId = null;
+      }
+    }
+  }
+
+  recomputePlayerVisibility(state);
+  checkVictoryOrDefeat(state, lang, fx);
+  return true;
+}
+
+export function canForageTile(state: GameState, unit: Unit): boolean {
+  const def = UNITS[unit.type];
+  if (!def.canForage || unit.moves <= 0 || unit.acted) return false;
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  if (!tile || !isPassableLand(tile)) return false;
+  return tile.richness >= 30;
+}
+
+export function performForage(state: GameState, unitId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return false;
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  if (!tile || !canForageTile(state, unit)) {
+    if (unit.ownerId === 'player') {
+      fx?.onSfx?.('error');
+      fx?.onToast?.(LOCALES[lang].tileDepleted, 'crimson');
+    }
+    return false;
+  }
+
+  const f = state.factions[unit.ownerId];
+  const hasBaskets = f.sparks.includes('basketry');
+  let foodGain = tile.terrain === 'hills' ? 3 : 4;
+  if (hasBaskets) foodGain += 2;
+  let loreGain = 1;
+  if (tile.resource === 'berries' || tile.resource === 'wheat') foodGain += 3;
+  if (tile.resource === 'mammoth' || tile.resource === 'cattle') {
+    foodGain += 3;
+    loreGain += 1;
+  }
+  if (tile.hasRiver) foodGain += 1;
+  if (tile.terrain === 'hills' || tile.resource === 'stone') loreGain += 1;
+  const unitMod = getTribeUnitMod(f.presetId, unit.type);
+  if (unitMod?.forageRiverOrPlainsBonus && (tile.hasRiver || tile.terrain === 'plains')) {
+    foodGain += unitMod.forageRiverOrPlainsBonus;
+  }
+
+  const nearest = state.settlements
+    .filter((s) => s.ownerId === unit.ownerId)
+    .sort((a, b) => hexDist(a, unit) - hexDist(b, unit))[0];
+  if (nearest) nearest.foodStored += foodGain;
+  f.lore += loreGain;
+
+  tile.richness = Math.max(15, tile.richness - (hasBaskets ? 22 : 34));
+  tile.popAnim = performance.now();
+  unit.moves = 0;
+  unit.acted = true;
+  cancelOrders(unit);
+  f.stats.forageCount++;
+  if (tile.hasRiver || tile.terrain === 'plains') {
+    f.stats.foragedRiverOrPlains = true;
+  }
+
+  if (unit.ownerId === 'player') {
+    if (state.tutorialStep === 1) state.tutorialStep = 2;
+    fx?.onSfx?.('forage');
+    fx?.onBurst?.(unit, 'harvest');
+    fx?.onFloat?.(unit, `+${foodGain} 🌾  +${loreGain} ✦`, '#a4f58c', 1.12);
+  }
+  evaluateEurekas(state, unit.ownerId, lang, fx, unit);
+  return true;
+}
+
+export function canFoundAt(state: GameState, unit: Unit): { ok: boolean; reason?: 'cap' | 'close' | 'terrain' } {
+  const def = UNITS[unit.type];
+  if (!def.canFound) return { ok: false, reason: 'terrain' };
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  if (!tile || !isPassableLand(tile)) return { ok: false, reason: 'terrain' };
+  if (unit.type !== 'migrant') {
+    if (getSettlementCount(state, unit.ownerId) >= getMaxSettlements(state, unit.ownerId)) {
+      return { ok: false, reason: 'cap' };
+    }
+  }
+  const tooClose = state.settlements.some((s) => hexDist(s, unit) < 3);
+  if (tooClose) return { ok: false, reason: 'close' };
+  return { ok: true };
+}
+
+function linkOrganicFootpath(state: GameState, newCity: Settlement): void {
+  const f = state.factions[newCity.ownerId];
+  if (f.era < 1) return;
+  const sibling = state.settlements
+    .filter((s) => s.ownerId === newCity.ownerId && s.id !== newCity.id)
+    .sort((a, b) => hexDist(a, newCity) - hexDist(b, newCity))[0];
+  if (!sibling || hexDist(sibling, newCity) > 6) return;
+  const path = findLandPath(state, newCity, sibling, true);
+  if (!path) return;
+  for (const c of path) {
+    const t = state.tiles[hexKey(c.q, c.r)];
+    if (t && !t.hasRoad) {
+      t.hasRoad = true;
+      t.roadTier = f.era >= 2 ? 2 : 1;
+    }
+  }
+}
+
+export function foundSettlement(state: GameState, unitId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return false;
+  const check = canFoundAt(state, unit);
+  const L = LOCALES[lang];
+  if (!check.ok) {
+    if (unit.ownerId === 'player') {
+      fx?.onSfx?.('error');
+      fx?.onToast?.(
+        check.reason === 'cap' ? L.capReached : check.reason === 'close' ? L.tooCloseToCity : L.cantFoundHere,
+        'crimson'
+      );
+    }
+    return false;
+  }
+
+  const f = state.factions[unit.ownerId];
+  const isUnpack = unit.type === 'migrant';
+  const sid = allocId(state, 'set');
+  const name = isUnpack && unit.packedName ? unit.packedName : nextCityName(f);
+  const centerTile = state.tiles[hexKey(unit.q, unit.r)];
+  const hasCapital = state.settlements.some((s) => s.ownerId === unit.ownerId && s.isCapital);
+
+  if (centerTile.resource === 'relic') claimRelicIfPresent(state, unit, lang, fx);
+  centerTile.resource = undefined;
+  centerTile.improvement = undefined;
+  centerTile.ownerId = unit.ownerId;
+  centerTile.settlementId = sid;
+  centerTile.popAnim = performance.now();
+
+  for (const n of getNeighbors(unit.q, unit.r)) {
+    const nt = state.tiles[hexKey(n.q, n.r)];
+    if (nt && nt.terrain !== 'water' && !nt.ownerId) {
+      nt.ownerId = unit.ownerId;
+      nt.settlementId = sid;
+      nt.popAnim = performance.now();
+    }
+  }
+
+  const buildings = isUnpack && unit.packedBuildings ? [...unit.packedBuildings] : [];
+  const baseHp = 80 + f.era * 22 + (f.sparks.includes('masonry') ? 30 : 0);
+  const pop = isUnpack && unit.packedPop ? unit.packedPop : 1;
+  const newCity: Settlement = {
+    id: sid,
+    name,
+    ownerId: unit.ownerId,
+    q: unit.q,
+    r: unit.r,
+    pop,
+    foodStored: isUnpack && unit.packedFood ? unit.packedFood : 0,
+    foodNeeded: 15 + pop * 8,
+    cultureStored: 0,
+    cultureNeeded: 16,
+    hp: baseHp,
+    maxHp: baseHp,
+    isCapital: !hasCapital,
+    canStrike: buildings.some((b) => BUILDINGS[b].canCityStrike),
+    buildings,
+    producing: null,
+    productionQueue: [],
+    turnsAtLocation: 0,
+    foundedTurn: state.turn,
+  };
+
+  state.settlements.push(newCity);
+  state.units = state.units.filter((u) => u.id !== unit.id);
+  linkOrganicFootpath(state, newCity);
+
+  if (unit.ownerId === 'player') {
+    state.selectedUnitId = null;
+    state.selectedSettlementId = sid;
+    state.selectedHexKey = centerTile.key;
+    recomputePlayerVisibility(state);
+    checkFirstContacts(state, lang, fx);
+    fx?.onSfx?.('found');
+    fx?.onBurst?.(newCity, 'found');
+    fx?.onShake?.(5);
+    fx?.onFloat?.(newCity, isUnpack ? L.floatCampMoved : name, '#ffe694', 1.25);
+    fx?.onToast?.(fmt(L.toastFounded, name), 'emerald');
+    if (isUnpack && state.tutorialStep === 3) state.tutorialStep = 4;
+  }
+  evaluateEurekas(state, unit.ownerId, lang, fx, newCity);
+  return true;
+}
+
+/** Paleolithic exclusive: pack up the Hearth Camp and migrate organically to fresher hunting grounds */
+export function packPaleolithicCamp(state: GameState, settlementId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  const f = state.factions[s.ownerId];
+  if (!ERAS[f.era].canPackCamp) return false;
+
+  // Ensure no unit already standing exactly on camp tile (nudge friendly aside if needed)
+  const blocker = state.units.find((u) => u.q === s.q && u.r === s.r);
+  if (blocker) {
+    const free = getNeighbors(s.q, s.r)
+      .map((n) => state.tiles[hexKey(n.q, n.r)])
+      .find((nt) => isPassableLand(nt) && !state.units.some((u) => u.q === nt.q && u.r === nt.r));
+    if (!free) return false;
+    blocker.q = free.q;
+    blocker.r = free.r;
+  }
+
+  for (const k of state.tileKeys) {
+    const t = state.tiles[k];
+    if (t.settlementId === s.id) {
+      t.settlementId = undefined;
+      t.ownerId = undefined;
+    }
+  }
+
+  const uid = allocId(state, 'unit');
+  const moves = getMaxMoves(f, 'migrant');
+  state.units.push({
+    id: uid,
+    type: 'migrant',
+    ownerId: s.ownerId,
+    q: s.q,
+    r: s.r,
+    hp: UNITS.migrant.maxHp,
+    maxHp: UNITS.migrant.maxHp,
+    moves,
+    maxMoves: moves,
+    xp: 0,
+    level: 1,
+    fortified: false,
+    autoExplore: false,
+    charges: 1,
+    acted: false,
+    packedPop: s.pop,
+    packedFood: s.foodStored,
+    packedName: s.name,
+    packedBuildings: [...s.buildings],
+    facing: 1,
+  });
+
+  state.settlements = state.settlements.filter((c) => c.id !== s.id);
+  if (s.ownerId === 'player') {
+    state.selectedSettlementId = null;
+    state.selectedUnitId = uid;
+    state.selectedHexKey = hexKey(s.q, s.r);
+    recomputePlayerVisibility(state);
+    fx?.onSfx?.('pack');
+    fx?.onBurst?.({ q: s.q, r: s.r }, 'dust');
+    fx?.onToast?.(LOCALES[lang].toastCampPacked, 'gold');
+  }
+  return true;
+}
+
+export function getTileImprovementChoice(tile: Tile | undefined): ImprovementType | null {
+  if (!tile || !isPassableLand(tile)) return null;
+  if (tile.resource === 'mammoth' || tile.resource === 'cattle') return 'pasture';
+  if (tile.terrain === 'hills') return 'quarry';
+  if (tile.terrain === 'forest') return 'lumber';
+  if (tile.terrain === 'plains') return 'farm';
+  return null;
+}
+
+export function getImprovementYieldDelta(
+  tile: Tile,
+  imp: ImprovementType,
+  faction?: Faction
+): Yields {
+  const baseTile: Tile = tile.improvement ? { ...tile, improvement: undefined } : tile;
+  const before = getTileYields(baseTile, faction);
+  const after = getTileYields({ ...baseTile, improvement: imp, richness: 100 }, faction);
+  return {
+    food: after.food - before.food,
+    prod: after.prod - before.prod,
+    lore: after.lore - before.lore,
+    gold: after.gold - before.gold,
+  };
+}
+
+export function getAllowedImprovement(state: GameState, unit: Unit): ImprovementType | null {
+  if (!UNITS[unit.type].canImprove || unit.charges <= 0 || unit.moves <= 0) return null;
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  if (!tile || !isPassableLand(tile) || tile.improvement) return null;
+  if (tile.ownerId && tile.ownerId !== unit.ownerId) return null;
+  if (state.settlements.some((s) => s.q === tile.q && s.r === tile.r)) return null;
+  return getTileImprovementChoice(tile);
+}
+
+export function buildImprovement(state: GameState, unitId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return false;
+  const imp = getAllowedImprovement(state, unit);
+  if (!imp) return false;
+  const tile = state.tiles[hexKey(unit.q, unit.r)];
+  tile.improvement = imp;
+  tile.richness = 100;
+  tile.popAnim = performance.now();
+
+  // Gently absorb bordering unowned tile into nearest friendly settlement
+  if (!tile.ownerId) {
+    const near = state.settlements
+      .filter((s) => s.ownerId === unit.ownerId && hexDist(s, tile) <= 2)
+      .sort((a, b) => hexDist(a, tile) - hexDist(b, tile))[0];
+    if (near) {
+      tile.ownerId = unit.ownerId;
+      tile.settlementId = near.id;
+    }
+  }
+
+  const f = state.factions[unit.ownerId];
+  if (imp === 'farm') f.stats.farmsBuilt++;
+  if (imp === 'quarry') f.stats.quarriesBuilt++;
+
+  unit.charges--;
+  unit.moves = 0;
+  unit.acted = true;
+  cancelOrders(unit);
+
+  if (unit.ownerId === 'player') {
+    fx?.onSfx?.('build');
+    fx?.onBurst?.(tile, 'found');
+    fx?.onFloat?.(tile, LOCALES[lang].improvements[imp], '#ffe89c', 1.05);
+  }
+
+  if (unit.charges <= 0) {
+    state.units = state.units.filter((u) => u.id !== unit.id);
+    if (state.selectedUnitId === unit.id) state.selectedUnitId = null;
+  }
+  evaluateEurekas(state, f.id, lang, fx, tile);
+  return true;
+}
+
+export function findTradePartnerPair(state: GameState, fid: FactionId, originCoord: HexCoord): { from: Settlement; to: Settlement; path: HexCoord[] } | null {
+  const cities = state.settlements.filter((s) => s.ownerId === fid);
+  if (cities.length < 2) return null;
+  const sorted = [...cities].sort((a, b) => hexDist(a, originCoord) - hexDist(b, originCoord));
+  for (const from of sorted) {
+    for (const to of sorted) {
+      if (from.id === to.id) continue;
+      const exists = state.tradeRoutes.some(
+        (r) =>
+          r.ownerId === fid &&
+          ((r.fromId === from.id && r.toId === to.id) || (r.fromId === to.id && r.toId === from.id))
+      );
+      if (exists) continue;
+      const path = findLandPath(state, from, to, true);
+      if (path && path.length >= 2) return { from, to, path };
+    }
+  }
+  return null;
+}
+
+export function establishTradeRoute(state: GameState, unitId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !UNITS[unit.type].canTrade) return false;
+  const pair = findTradePartnerPair(state, unit.ownerId, unit);
+  const L = LOCALES[lang];
+  if (!pair) {
+    if (unit.ownerId === 'player') {
+      fx?.onSfx?.('error');
+      fx?.onToast?.(L.noValidTradeTarget, 'crimson');
+    }
+    return false;
+  }
+
+  for (const c of pair.path) {
+    const t = state.tiles[hexKey(c.q, c.r)];
+    if (t) {
+      t.hasRoad = true;
+      t.roadTier = 2;
+      t.popAnim = performance.now();
+    }
+  }
+
+  const dist = Math.max(3, pair.path.length - 1);
+  const owner = state.factions[unit.ownerId];
+  const caravanMod = getTribeUnitMod(owner.presetId, unit.type);
+  const goldPerTurn = 3 + Math.floor(dist * 0.5) + (caravanMod?.routeGoldBonus ?? 0);
+  const lorePerTurn = caravanMod?.routeLoreBonus ?? 0;
+
+  state.tradeRoutes.push({
+    id: allocId(state, 'route'),
+    ownerId: unit.ownerId,
+    fromId: pair.from.id,
+    toId: pair.to.id,
+    path: pair.path,
+    goldPerTurn,
+    foodPerTurn: 2,
+    prodPerTurn: 1,
+    lorePerTurn,
+    progressOffset: Math.random(),
+  });
+
+  owner.stats.routesCreated++;
+  state.units = state.units.filter((u) => u.id !== unit.id);
+  if (state.selectedUnitId === unit.id) state.selectedUnitId = null;
+
+  if (unit.ownerId === 'player') {
+    fx?.onSfx?.('trade');
+    fx?.onBurst?.(pair.from, 'sparkle');
+    fx?.onBurst?.(pair.to, 'sparkle');
+    fx?.onFloat?.(
+      pair.from,
+      lorePerTurn > 0 ? `+${goldPerTurn} ● +${lorePerTurn} ✦` : `+${goldPerTurn} ●`,
+      '#ffe066',
+      1.2
+    );
+    fx?.onToast?.(fmt(L.toastTradeOpen, pair.from.name, pair.to.name), 'gold');
+  }
+  evaluateEurekas(state, unit.ownerId, lang, fx, pair.from);
+  checkVictoryOrDefeat(state, lang, fx);
+  return true;
+}
+
+export function fortifyUnit(unit: Unit, fx?: VisualEffectsBus): void {
+  cancelOrders(unit);
+  unit.fortified = true;
+  unit.moves = 0;
+  unit.acted = true;
+  fx?.onSfx?.('click');
+}
+
+export function toggleAutoExplore(state: GameState, unit: Unit, lang: Language, fx?: VisualEffectsBus): void {
+  delete unit.marchTo;
+  unit.autoExplore = !unit.autoExplore;
+  unit.fortified = false;
+  fx?.onSfx?.('click');
+  if (unit.autoExplore && unit.moves > 0) {
+    stepAutoExploreUnit(state, unit, lang, fx);
+  }
+}
+
+export function stepAutoExploreUnit(state: GameState, unit: Unit, lang: Language, fx?: VisualEffectsBus): boolean {
+  const { reachable } = computeUnitReach(state, unit);
+  if (reachable.size === 0) return false;
+  let bestKey: string | null = null;
+  let bestScore = -9999;
+
+  for (const [key] of reachable.entries()) {
+    const t = state.tiles[key];
+    if (!t) continue;
+    let sc = Math.random() * 2;
+    if (t.resource === 'relic') sc += 80;
+    for (const n of getHexesInRange(t, getUnitVision(state, unit, t))) {
+      const nt = state.tiles[hexKey(n.q, n.r)];
+      if (nt && nt.vis === 0) sc += 14;
+    }
+    if (t.terrain === 'hills') sc += 6;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestKey = key;
+    }
+  }
+
+  // If entire neighborhood already revealed, head toward closest fog tile
+  if (bestScore < 10) {
+    const fogTile = state.tileKeys
+      .map((k) => state.tiles[k])
+      .filter((t) => isPassableLand(t) && t.vis === 0)
+      .sort((a, b) => hexDist(a, unit) - hexDist(b, unit))[0];
+    if (!fogTile) {
+      unit.autoExplore = false;
+      return false;
+    }
+    const longPath = findLandPath(state, unit, fogTile, true, unit.ownerId);
+    if (!longPath || longPath.length < 2) {
+      unit.autoExplore = false;
+      return false;
+    }
+    const step = longPath.slice(1).reverse().find((c) => reachable.has(hexKey(c.q, c.r)));
+    if (!step) return false;
+    return moveUnit(state, unit.id, step, lang, fx);
+  }
+
+  if (bestKey) {
+    const dest = state.tiles[bestKey];
+    return moveUnit(state, unit.id, { q: dest.q, r: dest.r }, lang, fx);
+  }
+  return false;
+}
+
+export function fireCityStrike(state: GameState, settlementId: string, lang: Language, fx?: VisualEffectsBus): boolean {
+  const city = state.settlements.find((s) => s.id === settlementId);
+  if (!city || !city.canStrike) return false;
+  const targets = state.units
+    .filter((u) => isHostileTo(state, city.ownerId, u.ownerId) && hexDist(city, u) <= 2)
+    .sort((a, b) => a.hp - b.hp);
+  if (targets.length === 0) return false;
+
+  const target = targets[0];
+  const f = state.factions[city.ownerId];
+  let buildingStrikeBonus = 0;
+  for (const bId of city.buildings) {
+    buildingStrikeBonus += getTribeBuildingMod(f.presetId, bId)?.cityStrikeBonus ?? 0;
+  }
+  const dmg = 16 + f.era * 7 + (city.buildings.includes('wonder_citadel') ? 10 : 0) + buildingStrikeBonus;
+  city.canStrike = false;
+  target.hp -= dmg;
+  const visible = city.ownerId === 'player' || state.tiles[hexKey(target.q, target.r)]?.vis === 2;
+  if (visible) {
+    fx?.onProjectile?.(city, target, 'arrow');
+    fx?.onSfx?.('attack_bow');
+    fx?.onUnitHit?.(target.id, dmg, target);
+    fx?.onFloat?.(target, `-${dmg}`, '#ff6b57', 1.15);
+    if (city.ownerId === 'player') {
+      fx?.onToast?.(fmt(LOCALES[lang].toastCityStruck, city.name, dmg), 'emerald');
+    }
+  }
+  if (target.hp <= 0) {
+    state.units = state.units.filter((u) => u.id !== target.id);
+    if (visible) {
+      fx?.onSfx?.('kill');
+      fx?.onBurst?.(target, 'dust');
+    }
+  }
+  return true;
+}
+
+export function getUnitTrainBlockReason(
+  state: GameState,
+  fid: FactionId,
+  uType: UnitType
+): 'era' | 'spark' | 'cap' | 'obsolete' | 'trade' | null {
+  const f = state.factions[fid];
+  const def = getEffectiveUnitDef(f.presetId, uType);
+  if (def.era > f.era) return 'era';
+  if (def.requiredSpark && !f.sparks.includes(def.requiredSpark)) return 'spark';
+  if (def.obsoleteEra !== undefined && f.era >= def.obsoleteEra) return 'obsolete';
+  if (uType === 'pioneer') {
+    const existingPioneers = state.units.filter((u) => u.ownerId === fid && u.type === 'pioneer').length;
+    if (getSettlementCount(state, fid) + existingPioneers >= getMaxSettlements(state, fid)) {
+      return 'cap';
+    }
+  }
+  if (uType === 'caravan' && getSettlementCount(state, fid) < 2) {
+    return 'trade';
+  }
+  return null;
+}
+
+export function getBuildingBlockReason(
+  state: GameState,
+  s: Settlement,
+  bId: BuildingId
+): 'built' | 'wonder' | 'era' | 'spark' | null {
+  const f = state.factions[s.ownerId];
+  const def = getEffectiveBuildingDef(f.presetId, bId);
+  if (s.buildings.includes(bId)) return 'built';
+  if (def.isWonder && isWonderBuiltAnywhere(state, bId)) return 'wonder';
+  if (def.era > f.era) return 'era';
+  if (def.requiredSpark && !f.sparks.includes(def.requiredSpark)) return 'spark';
+  return null;
+}
+
+function getQueuedPioneerCount(state: GameState, fid: FactionId): number {
+  let count = 0;
+  for (const city of state.settlements) {
+    if (city.ownerId !== fid) continue;
+    if (city.producing?.kind === 'unit' && city.producing.id === 'pioneer') count++;
+    for (const q of city.productionQueue ?? []) {
+      if (q.kind === 'unit' && q.id === 'pioneer') count++;
+    }
+  }
+  return count;
+}
+
+export const MAX_PRODUCTION_QUEUE = 8;
+
+export function promoteNextQueuedProduction(state: GameState, s: Settlement): boolean {
+  if (!Array.isArray(s.productionQueue)) s.productionQueue = [];
+  const f = state.factions[s.ownerId];
+  while (s.productionQueue.length > 0) {
+    const next = s.productionQueue.shift()!;
+    if (next.kind === 'unit') {
+      const uType = next.id as UnitType;
+      if (getUnitTrainBlockReason(state, s.ownerId, uType)) continue;
+      const cost = getEffectiveUnitDef(f.presetId, uType).cost;
+      s.producing = { kind: 'unit', id: uType, cost, progress: Math.min(next.progress ?? 0, cost) };
+      return true;
+    } else {
+      const bId = next.id as BuildingId;
+      if (getBuildingBlockReason(state, s, bId)) continue;
+      const cost = getEffectiveBuildingDef(f.presetId, bId).cost;
+      s.producing = { kind: 'building', id: bId, cost, progress: Math.min(next.progress ?? 0, cost) };
+      return true;
+    }
+  }
+  s.producing = null;
+  return false;
+}
+
+export function setSettlementProduction(
+  state: GameState,
+  settlementId: string,
+  kind: 'unit' | 'building',
+  id: UnitType | BuildingId,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  const f = state.factions[s.ownerId];
+  if (kind === 'unit') {
+    const uType = id as UnitType;
+    if (getUnitTrainBlockReason(state, s.ownerId, uType)) return false;
+    const cost = getEffectiveUnitDef(f.presetId, uType).cost;
+    const prevProg = s.producing?.kind === kind && s.producing.id === id ? s.producing.progress : 0;
+    s.producing = { kind, id, cost, progress: prevProg };
+  } else {
+    const bId = id as BuildingId;
+    if (getBuildingBlockReason(state, s, bId)) return false;
+    const cost = getEffectiveBuildingDef(f.presetId, bId).cost;
+    const prevProg = s.producing?.kind === kind && s.producing.id === id ? s.producing.progress : 0;
+    s.producing = { kind, id, cost, progress: prevProg };
+    if (Array.isArray(s.productionQueue)) {
+      s.productionQueue = s.productionQueue.filter((q) => !(q.kind === 'building' && q.id === bId));
+    }
+  }
+  if (s.ownerId === 'player') fx?.onSfx?.('select');
+  return true;
+}
+
+export function enqueueSettlementProduction(
+  state: GameState,
+  settlementId: string,
+  kind: 'unit' | 'building',
+  id: UnitType | BuildingId,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  if (!Array.isArray(s.productionQueue)) s.productionQueue = [];
+  const f = state.factions[s.ownerId];
+
+  let item: ProductionItem;
+  if (kind === 'unit') {
+    const uType = id as UnitType;
+    if (getUnitTrainBlockReason(state, s.ownerId, uType)) return false;
+    if (uType === 'pioneer') {
+      const existingPioneers = state.units.filter((u) => u.ownerId === s.ownerId && u.type === 'pioneer').length;
+      const queuedPioneers = getQueuedPioneerCount(state, s.ownerId);
+      if (getSettlementCount(state, s.ownerId) + existingPioneers + queuedPioneers >= getMaxSettlements(state, s.ownerId)) {
+        return false;
+      }
+    }
+    const cost = getEffectiveUnitDef(f.presetId, uType).cost;
+    item = { kind: 'unit', id: uType, cost, progress: 0 };
+  } else {
+    const bId = id as BuildingId;
+    if (getBuildingBlockReason(state, s, bId)) return false;
+    const alreadyInThisCity =
+      (s.producing?.kind === 'building' && s.producing.id === bId) ||
+      s.productionQueue.some((q) => q.kind === 'building' && q.id === bId);
+    if (alreadyInThisCity) return false;
+    const def = getEffectiveBuildingDef(f.presetId, bId);
+    if (def.isWonder) {
+      const wonderQueuedElsewhere = state.settlements.some(
+        (other) =>
+          other.ownerId === s.ownerId &&
+          ((other.producing?.kind === 'building' && other.producing.id === bId) ||
+            (other.productionQueue ?? []).some((q) => q.kind === 'building' && q.id === bId))
+      );
+      if (wonderQueuedElsewhere) return false;
+    }
+    item = { kind: 'building', id: bId, cost: def.cost, progress: 0 };
+  }
+
+  if (!s.producing) {
+    s.producing = item;
+  } else {
+    if (s.productionQueue.length >= MAX_PRODUCTION_QUEUE) return false;
+    s.productionQueue.push(item);
+  }
+  if (s.ownerId === 'player') fx?.onSfx?.('select');
+  return true;
+}
+
+export function removeQueuedProduction(
+  state: GameState,
+  settlementId: string,
+  index: number,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  if (!Array.isArray(s.productionQueue)) s.productionQueue = [];
+  if (index === -1) {
+    if (!s.producing) return false;
+    s.producing = null;
+    promoteNextQueuedProduction(state, s);
+  } else if (index >= 0 && index < s.productionQueue.length) {
+    s.productionQueue.splice(index, 1);
+  } else {
+    return false;
+  }
+  if (s.ownerId === 'player') fx?.onSfx?.('click');
+  return true;
+}
+
+export function moveQueuedProduction(
+  state: GameState,
+  settlementId: string,
+  index: number,
+  delta: -1 | 1,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s || !Array.isArray(s.productionQueue)) return false;
+  const target = index + delta;
+  if (index < 0 || index >= s.productionQueue.length || target < 0 || target >= s.productionQueue.length) {
+    return false;
+  }
+  const [item] = s.productionQueue.splice(index, 1);
+  s.productionQueue.splice(target, 0, item);
+  if (s.ownerId === 'player') fx?.onSfx?.('click');
+  return true;
+}
+
+function spawnUnitNear(state: GameState, s: Settlement, uType: UnitType): Unit {
+  const candidates = [{ q: s.q, r: s.r }, ...getNeighbors(s.q, s.r)];
+  const spot =
+    candidates.find((c) => {
+      const t = state.tiles[hexKey(c.q, c.r)];
+      return isPassableLand(t) && !state.units.some((u) => u.q === c.q && u.r === c.r);
+    }) ?? { q: s.q, r: s.r };
+  const f = state.factions[s.ownerId];
+  const def = getEffectiveUnitDef(f.presetId, uType);
+  const moves = getMaxMoves(f, uType);
+
+  const u: Unit = {
+    id: allocId(state, 'unit'),
+    type: uType,
+    ownerId: s.ownerId,
+    q: spot.q,
+    r: spot.r,
+    hp: def.maxHp,
+    maxHp: def.maxHp,
+    moves,
+    maxMoves: moves,
+    xp: 0,
+    level: 1,
+    fortified: false,
+    autoExplore: false,
+    charges: (def.charges ?? 0) + (uType === 'artisan' && f.sparks.includes('carpentry') ? 1 : 0),
+    acted: false,
+    facing: 1,
+  };
+  state.units.push(u);
+  return u;
+}
+
+function applyCompletedBuilding(state: GameState, s: Settlement, bId: BuildingId, lang: Language, fx?: VisualEffectsBus): void {
+  const f = state.factions[s.ownerId];
+  const def = getEffectiveBuildingDef(f.presetId, bId);
+  s.buildings.push(bId);
+  if (def.defenseBonus) {
+    s.maxHp += def.defenseBonus;
+    s.hp = Math.min(s.maxHp, s.hp + def.defenseBonus);
+  }
+  if (def.canCityStrike) s.canStrike = true;
+  const t = state.tiles[hexKey(s.q, s.r)];
+  if (t) t.popAnim = performance.now();
+
+  const bName = getLocalizedBuildingInfo(lang, f.presetId, bId).name;
+  if (def.isWonder) {
+    f.stats.wondersBuilt++;
+    // Cancel any rival working on the same wonder with small gold refund and purge queued copies
+    for (const other of state.settlements) {
+      if (Array.isArray(other.productionQueue)) {
+        other.productionQueue = other.productionQueue.filter((q) => !(q.kind === 'building' && q.id === bId));
+      }
+      if (other.id !== s.id && other.producing?.kind === 'building' && other.producing.id === bId) {
+        other.producing = null;
+        state.factions[other.ownerId].gold += 35;
+        promoteNextQueuedProduction(state, other);
+      }
+    }
+    fx?.onSfx?.('era_up');
+    fx?.onBurst?.(s, 'era');
+    fx?.onShake?.(8);
+    fx?.onToast?.(fmt(LOCALES[lang].toastWonderBuilt, s.name, bName), 'era');
+  } else if (s.ownerId === 'player') {
+    fx?.onSfx?.('build');
+    fx?.onBurst?.(s, 'found');
+    fx?.onToast?.(fmt(LOCALES[lang].toastBuilt, s.name, bName), 'emerald');
+  }
+  evaluateEurekas(state, s.ownerId, lang, fx, s);
+}
+
+export function buyWithGold(
+  state: GameState,
+  settlementId: string,
+  kind: 'unit' | 'building',
+  id: UnitType | BuildingId,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  const f = state.factions[s.ownerId];
+  const def = kind === 'unit' ? getEffectiveUnitDef(f.presetId, id as UnitType) : getEffectiveBuildingDef(f.presetId, id as BuildingId);
+  const goldCost = getGoldPrice(f, def.goldCost);
+  if (!goldCost) return false;
+  if (f.gold < goldCost) {
+    if (s.ownerId === 'player') {
+      fx?.onSfx?.('error');
+      fx?.onToast?.(LOCALES[lang].toastNotEnoughGold, 'crimson');
+    }
+    return false;
+  }
+
+  if (kind === 'unit') {
+    const uType = id as UnitType;
+    if (getUnitTrainBlockReason(state, s.ownerId, uType)) return false;
+    f.gold -= goldCost;
+    const spawned = spawnUnitNear(state, s, uType);
+    if (s.producing?.kind === 'unit' && s.producing.id === uType) {
+      s.producing = null;
+      promoteNextQueuedProduction(state, s);
+    }
+    if (s.ownerId === 'player') {
+      state.selectedSettlementId = null;
+      state.selectedUnitId = spawned.id;
+      state.selectedHexKey = hexKey(spawned.q, spawned.r);
+      fx?.onSfx?.('trade');
+      fx?.onBurst?.(spawned, 'sparkle');
+      fx?.onToast?.(
+        fmt(LOCALES[lang].toastTrained, s.name, getLocalizedUnitInfo(lang, f.presetId, uType).name),
+        'emerald'
+      );
+    }
+  } else {
+    const bId = id as BuildingId;
+    if (getBuildingBlockReason(state, s, bId)) return false;
+    f.gold -= goldCost;
+    if (Array.isArray(s.productionQueue)) {
+      s.productionQueue = s.productionQueue.filter((q) => !(q.kind === 'building' && q.id === bId));
+    }
+    if (s.producing?.kind === 'building' && s.producing.id === bId) {
+      s.producing = null;
+      promoteNextQueuedProduction(state, s);
+    }
+    applyCompletedBuilding(state, s, bId, lang, fx);
+  }
+  checkVictoryOrDefeat(state, lang, fx);
+  return true;
+}
+
+export function unlockSpark(
+  state: GameState,
+  fid: FactionId,
+  sparkId: SparkId,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!canUnlockSpark(f, sparkId)) {
+    if (fid === 'player') fx?.onSfx?.('error');
+    return false;
+  }
+
+  f.lore -= getSparkCost(f, sparkId);
+  f.sparks.push(sparkId);
+
+  // Instant passive touches
+  if (sparkId === 'masonry') {
+    for (const s of state.settlements) {
+      if (s.ownerId === fid) {
+        s.maxHp += 30;
+        s.hp += 30;
+      }
+    }
+  }
+  if (sparkId === 'carpentry' || sparkId === 'hideworking' || sparkId === 'wheel') {
+    for (const u of state.units) {
+      if (u.ownerId !== fid) continue;
+      if (sparkId === 'carpentry' && u.type === 'artisan') u.charges++;
+      if ((sparkId === 'hideworking' && UNITS[u.type].canFound) || (sparkId === 'wheel' && u.type === 'caravan')) {
+        const max = getMaxMoves(f, u.type);
+        if (u.moves > 0) u.moves += max - u.maxMoves;
+        u.maxMoves = max;
+      }
+    }
+  }
+
+  const cap = state.settlements.find((s) => s.ownerId === fid);
+  if (fid === 'player') {
+    if (state.tutorialStep === 2) state.tutorialStep = 3;
+    recomputePlayerVisibility(state);
+    fx?.onSfx?.('spark');
+    if (cap) {
+      fx?.onBurst?.(cap, 'sparkle');
+      fx?.onFloat?.(cap, LOCALES[lang].sparks[sparkId].name, '#bfe2ff', 1.15);
+    }
+    fx?.onToast?.(fmt(LOCALES[lang].toastSpark, LOCALES[lang].sparks[sparkId].name), 'gold');
+  }
+  evaluateEurekas(state, fid, lang, fx, cap);
+  checkVictoryOrDefeat(state, lang, fx);
+  return true;
+}
+
+export function advanceEra(state: GameState, fid: FactionId, lang: Language, fx?: VisualEffectsBus): boolean {
+  const f = state.factions[fid];
+  if (!canAdvanceEra(f)) return false;
+
+  f.era = (f.era + 1) as EraId;
+  for (const s of state.settlements) {
+    if (s.ownerId !== fid) continue;
+    s.maxHp += 24;
+    s.hp = Math.min(s.maxHp, s.hp + 30);
+    const t = state.tiles[hexKey(s.q, s.r)];
+    if (t) t.popAnim = performance.now();
+  }
+
+  // Upgrade roads visually when entering Bronze/Classical
+  if (f.era >= 2) {
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (t.hasRoad && t.ownerId === fid) t.roadTier = 2;
+    }
+    // Mammoths gradually transition into domesticated cattle herds as millennia roll into the Bronze Age
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (t.resource === 'mammoth' && (t.ownerId === fid || fid === 'player')) {
+        t.resource = 'cattle';
+      }
+    }
+  }
+
+  // Reset wild depletion once Neolithic agriculture blossoms
+  if (f.era >= 1) {
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (t.ownerId === fid) t.richness = 100;
+    }
+  }
+
+  const L = LOCALES[lang];
+  if (fid === 'player') {
+    state.pendingEraBanner = f.era;
+    if (state.tutorialStep < 4) state.tutorialStep = 4;
+    const cap = state.settlements.find((s) => s.ownerId === 'player');
+    if (cap) {
+      fx?.onFocus?.(cap);
+      fx?.onBurst?.(cap, 'era');
+    }
+    for (const s of state.settlements) {
+      if (s.ownerId === 'player') fx?.onBurst?.(s, 'era');
+    }
+    fx?.onFlash?.('#ffe9a6', 0.42);
+    fx?.onShake?.(8);
+    fx?.onSfx?.('era_up');
+    fx?.onToast?.(fmt(L.toastNewEra, L.eras[f.era].name), 'era');
+  } else if (f.diplomacy !== 'unmet') {
+    fx?.onToast?.(fmt(L.toastRivalEra, f.name, L.eras[f.era].name), 'info');
+  }
+  return true;
+}
+
+function expandBorders(state: GameState, s: Settlement, lang: Language, fx?: VisualEffectsBus): void {
+  const f = state.factions[s.ownerId];
+  const maxR = ERAS[f.era].territoryMaxRadius;
+  const candidates = getHexesInRange(s, maxR)
+    .map((c) => state.tiles[hexKey(c.q, c.r)])
+    .filter(
+      (t): t is Tile =>
+        Boolean(t) &&
+        !t.ownerId &&
+        t.terrain !== 'water' &&
+        getNeighbors(t.q, t.r).some((n) => state.tiles[hexKey(n.q, n.r)]?.settlementId === s.id)
+    );
+  if (candidates.length === 0) return;
+
+  candidates.sort((a, b) => {
+    const score = (t: Tile) =>
+      (t.resource ? 16 : 0) +
+      (t.hasRiver ? 8 : 0) +
+      (t.terrain === 'plains' ? 6 : t.terrain === 'forest' ? 5 : t.terrain === 'hills' ? 4 : -4) -
+      hexDist(t, s) * 3;
+    return score(b) - score(a);
+  });
+
+  const pick = candidates[0];
+  pick.ownerId = s.ownerId;
+  pick.settlementId = s.id;
+  pick.popAnim = performance.now();
+  if (s.ownerId === 'player') {
+    fx?.onSfx?.('border');
+    fx?.onBurst?.(pick, 'sparkle');
+    fx?.onToast?.(fmt(LOCALES[lang].toastBorderPop, s.name), 'info');
+  }
+}
+
+export function performDiplomacy(
+  state: GameState,
+  rivalId: FactionId,
+  action: 'peace' | 'trade' | 'gift' | 'war',
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const rf = state.factions[rivalId];
+  const pf = state.factions.player;
+  if (!rf || rf.eliminated || rf.diplomacy === 'unmet') return false;
+  const L = LOCALES[lang];
+
+  if (action === 'war' && rf.diplomacy !== 'war') {
+    rf.diplomacy = 'war';
+    rf.relation = Math.max(-100, rf.relation - 55);
+    fx?.onSfx?.('attack_melee');
+    fx?.onToast?.(fmt(L.toastWarDeclared, rf.name), 'crimson');
+    return true;
+  }
+  if (action === 'peace' && rf.diplomacy === 'war') {
+    rf.diplomacy = 'peace';
+    rf.relation = Math.max(-10, rf.relation + 30);
+    fx?.onSfx?.('diplomacy');
+    fx?.onToast?.(fmt(L.toastPeaceSigned, rf.name), 'emerald');
+    return true;
+  }
+  if (action === 'trade' && rf.diplomacy === 'peace' && rf.relation >= 15) {
+    rf.diplomacy = 'trade';
+    rf.relation = Math.min(100, rf.relation + 20);
+    fx?.onSfx?.('trade');
+    fx?.onToast?.(fmt(L.toastTradeSigned, rf.name), 'gold');
+    return true;
+  }
+  if (action === 'gift' && pf.gold >= 25 && rf.giftCooldown <= 0) {
+    pf.gold -= 25;
+    rf.gold += 25;
+    rf.relation = Math.min(100, rf.relation + 25);
+    rf.giftCooldown = 5;
+    fx?.onSfx?.('trade');
+    fx?.onToast?.(fmt(L.toastGiftSent, rf.name), 'gold');
+    return true;
+  }
+  return false;
+}
+
+function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language, fx?: VisualEffectsBus): void {
+  const f = state.factions[fid];
+  if (f.eliminated || fid === 'wild') return;
+  if (f.giftCooldown > 0) f.giftCooldown--;
+
+  const income = getFactionIncome(state, fid);
+  f.lore += income.lore;
+  f.gold += income.gold;
+
+  const L = LOCALES[lang];
+
+  for (const s of state.settlements) {
+    if (s.ownerId !== fid) continue;
+    s.turnsAtLocation++;
+    const sy = getSettlementYields(state, s);
+    s.canStrike = s.buildings.some((b) => BUILDINGS[b].canCityStrike);
+
+    // Passive camp healing
+    if (s.hp < s.maxHp) {
+      s.hp = Math.min(s.maxHp, s.hp + 10);
+    }
+
+    // Paleolithic local wild richness gradually lowers while rooted in the same campsite
+    if (f.era === 0) {
+      for (const c of getHexesInRange(s, 1)) {
+        const t = state.tiles[hexKey(c.q, c.r)];
+        if (t && isPassableLand(t)) {
+          t.richness = Math.max(24, t.richness - 3);
+        }
+      }
+      const center = state.tiles[hexKey(s.q, s.r)];
+      if (fid === 'player' && center && s.turnsAtLocation === 10 && center.richness <= 72) {
+        fx?.onToast?.(fmt(L.toastDepletedWarn, s.name), 'gold');
+      }
+    }
+
+    // Population growth respecting strict organic Epoch cap!
+    const popCap = getSettlementMaxPop(state, s);
+    const surplus = Math.max(1, sy.food - s.pop * 1.35);
+    if (s.pop < popCap) {
+      s.foodStored += surplus;
+      if (s.foodStored >= s.foodNeeded) {
+        s.foodStored -= s.foodNeeded;
+        s.pop++;
+        s.foodNeeded = Math.round(16 + s.pop * 9 + s.pop * s.pop * 1.1);
+        const ct = state.tiles[hexKey(s.q, s.r)];
+        if (ct) ct.popAnim = performance.now();
+        if (fid === 'player') {
+          fx?.onBurst?.(s, 'harvest');
+          fx?.onFloat?.(s, `+1 POP (${s.pop})`, '#9ef08a', 1.12);
+          fx?.onToast?.(fmt(L.toastGrowth, s.name, s.pop), 'emerald');
+        }
+        evaluateEurekas(state, fid, lang, fx, s);
+      }
+    } else if (fid === 'player' && s.foodStored < s.foodNeeded) {
+      s.foodStored = s.foodNeeded;
+      if (s.turnsAtLocation % 8 === 0) {
+        fx?.onToast?.(fmt(L.toastPopCapped, s.name, popCap), 'info');
+      }
+    }
+
+    // Organic territory border expansion (locked to radius 1 in Paleolithic!)
+    if (f.era >= 1) {
+      let buildingCultureBonus = 0;
+      for (const bId of s.buildings) {
+        buildingCultureBonus += getTribeBuildingMod(f.presetId, bId)?.culturePerTurnBonus ?? 0;
+      }
+      s.cultureStored += Math.max(2, sy.lore) + (f.sparks.includes('theatre') ? 3 : 0) + buildingCultureBonus;
+      if (s.cultureStored >= s.cultureNeeded) {
+        s.cultureStored -= s.cultureNeeded;
+        s.cultureNeeded = Math.round(s.cultureNeeded * 1.48);
+        expandBorders(state, s, lang, fx);
+      }
+    }
+
+    // Production progress
+    if (s.producing) {
+      let prodGain = sy.prod;
+      if (
+        s.producing.kind === 'building' &&
+        BUILDINGS[s.producing.id as BuildingId].isWonder &&
+        f.sparks.includes('architecture')
+      ) {
+        prodGain = Math.ceil(prodGain * 1.15);
+      }
+      s.producing.progress += prodGain;
+      if (s.producing.progress >= s.producing.cost) {
+        const done = s.producing;
+        s.producing = null;
+        if (done.kind === 'unit') {
+          const uType = done.id as UnitType;
+          const spawned = spawnUnitNear(state, s, uType);
+          if (fid === 'player') {
+            fx?.onSfx?.('found');
+            fx?.onBurst?.(spawned, 'sparkle');
+            fx?.onToast?.(
+              fmt(L.toastTrained, s.name, getLocalizedUnitInfo(lang, f.presetId, uType).name),
+              'emerald'
+            );
+          }
+        } else {
+          applyCompletedBuilding(state, s, done.id as BuildingId, lang, fx);
+        }
+        promoteNextQueuedProduction(state, s);
+      }
+    } else if (Array.isArray(s.productionQueue) && s.productionQueue.length > 0) {
+      promoteNextQueuedProduction(state, s);
+    }
+  }
+}
+
+function runRivalAI(state: GameState, fid: FactionId, lang: Language, fx?: VisualEffectsBus): void {
+  const f = state.factions[fid];
+  if (f.eliminated) return;
+
+  // Dependencies are part of the whole research model: the AI cannot skip a
+  // prerequisite branch, but it may backfill old discoveries needed by a
+  // modern technology. It also reserves lore for the era catalyst.
+  evaluateEurekas(state, fid, lang);
+  const era = ERAS[f.era];
+  const researched = f.sparks.filter((id) => SPARK_MAP[id].era === f.era).length;
+  const catalyst = era.catalystSpark;
+  const catalystOwned = !catalyst || f.sparks.includes(catalyst);
+  const needed = researched < era.sparksRequiredToAdvance;
+  const catalystPath = catalyst && !catalystOwned
+    ? getTechPrerequisiteChain(catalyst).filter((id) => !f.sparks.includes(id))
+    : [];
+  const available = SPARKS.filter((tech) => canUnlockSpark(f, tech.id));
+  const priority = (tech: SparkDef) => {
+    if (catalystPath.includes(tech.id)) return 0;
+    if (tech.id === catalyst) return 1;
+    if (needed && tech.era === f.era) return 2;
+    if (tech.era < f.era) return 3;
+    return 4;
+  };
+  const next = [...available].sort(
+    (a, b) => priority(a) - priority(b)
+      || Number(b.isCatalyst ?? false) - Number(a.isCatalyst ?? false)
+      || Number(f.eurekas.includes(b.id)) - Number(f.eurekas.includes(a.id))
+      || a.cost - b.cost
+  )[0];
+  if (next) unlockSpark(state, fid, next.id, lang, fx);
+  if (canAdvanceEra(f)) {
+    advanceEra(state, fid, lang, fx);
+  }
+
+  // 2. Gentle diplomacy drift
+  if (f.diplomacy === 'peace') {
+    const aggro = DIFFICULTIES[state.config.difficulty].aiAggro;
+    if (state.turn > 32 && f.relation < -15 && Math.random() < aggro * 0.08) {
+      f.diplomacy = 'war';
+      fx?.onToast?.(fmt(LOCALES[lang].toastWarDeclared, f.name), 'crimson');
+    } else if (state.turn % 10 === 0 && Math.random() < aggro * 0.35) {
+      f.relation = Math.max(-45, f.relation - 4);
+    }
+  }
+
+  // 3. Pick smart settlement production respecting epoch caps
+  const myUnits = state.units.filter((u) => u.ownerId === fid);
+  const myCities = state.settlements.filter((s) => s.ownerId === fid);
+  for (const s of myCities) {
+    // Fire city strike if hostile nearby
+    if (s.canStrike) fireCityStrike(state, s.id, lang, fx);
+    if (s.producing) continue;
+
+    const militaryCount = myUnits.filter((u) => UNITS[u.type].strength >= 12).length;
+    const canPioneer = !getUnitTrainBlockReason(state, fid, 'pioneer');
+    const canCaravan = !getUnitTrainBlockReason(state, fid, 'caravan') && Boolean(findTradePartnerPair(state, fid, s));
+    const canArtisan = !getUnitTrainBlockReason(state, fid, 'artisan') && !myUnits.some((u) => u.type === 'artisan');
+
+    if (canPioneer && myCities.length < getMaxSettlements(state, fid) && s.pop >= 2 && Math.random() < 0.7) {
+      setSettlementProduction(state, s.id, 'unit', 'pioneer');
+    } else if (canCaravan && Math.random() < 0.65) {
+      setSettlementProduction(state, s.id, 'unit', 'caravan');
+    } else if (militaryCount < myCities.length + 2) {
+      const milOptions: UnitType[] = ['legionary', 'catapult', 'spearman', 'archer', 'hunter', 'forager'];
+      const pick = milOptions.find((ut) => !getUnitTrainBlockReason(state, fid, ut));
+      if (pick) setSettlementProduction(state, s.id, 'unit', pick);
+    } else if (canArtisan && Math.random() < 0.5) {
+      setSettlementProduction(state, s.id, 'unit', 'artisan');
+    } else {
+      const bOptions: BuildingId[] = [
+        'wonder_library',
+        'wonder_forum',
+        'wonder_citadel',
+        'academy',
+        'aqueduct',
+        'tablet_house',
+        'foundry',
+        'agora',
+        'megalith',
+        'granary',
+        'palisade',
+        'totem',
+        'drying_rack',
+      ];
+      const pickB = bOptions.find((b) => !getBuildingBlockReason(state, s, b));
+      if (pickB) setSettlementProduction(state, s.id, 'building', pickB);
+      else {
+        const fallback = TRAINABLE_UNITS.find((ut) => !getUnitTrainBlockReason(state, fid, ut));
+        if (fallback) setSettlementProduction(state, s.id, 'unit', fallback);
+      }
+    }
+  }
+
+  // 4. Move AI units meaningfully
+  const snapshot = state.units.filter((u) => u.ownerId === fid);
+  for (const unit of snapshot) {
+    if (!state.units.some((u) => u.id === unit.id)) continue;
+
+    if (unit.type === 'caravan') {
+      if (establishTradeRoute(state, unit.id, lang, fx)) continue;
+    }
+
+    if (unit.type === 'pioneer' || unit.type === 'migrant') {
+      const check = canFoundAt(state, unit);
+      const t = state.tiles[hexKey(unit.q, unit.r)];
+      if (check.ok && (t.terrain === 'plains' || t.hasRiver || Math.random() < 0.35)) {
+        foundSettlement(state, unit.id, lang, fx);
+        continue;
+      }
+      const { reachable } = computeUnitReach(state, unit);
+      const best = [...reachable.keys()]
+        .map((k) => state.tiles[k])
+        .filter((rt) => state.settlements.every((s) => hexDist(s, rt) >= 3))
+        .sort((a, b) => (b.hasRiver ? 5 : 0) + (b.terrain === 'plains' ? 3 : 0) - ((a.hasRiver ? 5 : 0) + (a.terrain === 'plains' ? 3 : 0)))[0];
+      if (best) moveUnit(state, unit.id, best, lang, fx);
+      else {
+        const all = [...reachable.keys()];
+        if (all.length) {
+          const randT = state.tiles[all[Math.floor(Math.random() * all.length)]];
+          moveUnit(state, unit.id, randT, lang, fx);
+        }
+      }
+      continue;
+    }
+
+    if (unit.type === 'artisan') {
+      if (getAllowedImprovement(state, unit)) {
+        buildImprovement(state, unit.id, lang, fx);
+        continue;
+      }
+      const targetTile = state.tileKeys
+        .map((k) => state.tiles[k])
+        .find((t) => t.ownerId === fid && isPassableLand(t) && !t.improvement && !state.settlements.some((s) => s.q === t.q && s.r === t.r));
+      if (targetTile) {
+        const { reachable } = computeUnitReach(state, unit);
+        const step = [...reachable.keys()]
+          .map((k) => state.tiles[k])
+          .sort((a, b) => hexDist(a, targetTile) - hexDist(b, targetTile))[0];
+        if (step) moveUnit(state, unit.id, step, lang, fx);
+      }
+      continue;
+    }
+
+    const { reachable, attackableUnits, attackableSettlements } = computeUnitReach(state, unit);
+    if (attackableUnits.size > 0 && unit.hp > unit.maxHp * 0.38) {
+      const target = [...attackableUnits.values()].sort((a, b) => a.hp - b.hp)[0];
+      attackUnit(state, unit.id, target.id, lang, fx);
+      continue;
+    }
+    if (attackableSettlements.size > 0 && unit.hp > unit.maxHp * 0.48) {
+      const key = [...attackableSettlements][0];
+      const city = state.settlements.find((s) => hexKey(s.q, s.r) === key);
+      if (city) {
+        attackSettlement(state, unit.id, city.id, lang, fx);
+        continue;
+      }
+    }
+
+    // Opportunistic forage for Paleolithic rivals
+    if (f.era === 0 && canForageTile(state, unit) && Math.random() < 0.45) {
+      performForage(state, unit.id, lang, fx);
+      continue;
+    }
+
+    // Move toward hostile target if at war, else patrol near homeland or hunt nearby relic/beast
+    const enemies = state.units.filter((u) => isHostileTo(state, fid, u.ownerId));
+    const patrolRange = 2 + getUnitVision(state, unit);
+    const enemyCity = f.diplomacy === 'war' ? state.settlements.find((s) => s.ownerId === 'player') : undefined;
+    const goal: HexCoord | undefined =
+      enemyCity ??
+      enemies.filter((e) => hexDist(e, unit) <= patrolRange).sort((a, b) => hexDist(a, unit) - hexDist(b, unit))[0];
+
+    const opts = [...reachable.keys()].map((k) => state.tiles[k]);
+    if (opts.length > 0) {
+      if (goal) {
+        opts.sort((a, b) => hexDist(a, goal) - hexDist(b, goal));
+        moveUnit(state, unit.id, opts[0], lang, fx);
+      } else {
+        const home = myCities[0];
+        const filtered = home ? opts.filter((o) => hexDist(o, home) <= 5) : opts;
+        const pool = filtered.length > 0 ? filtered : opts;
+        moveUnit(state, unit.id, pool[Math.floor(Math.random() * pool.length)], lang, fx);
+      }
+    }
+  }
+}
+
+function runWildsAI(state: GameState, lang: Language, fx?: VisualEffectsBus): void {
+  const aggro = DIFFICULTIES[state.config.difficulty].wildAggro;
+  const maxWild = MAP_SIZES[state.config.mapSize].wildCount;
+  const currentWilds = state.units.filter((u) => u.ownerId === 'wild');
+
+  // Occasional organic wildlife / raider respawn out in unclaimed fringes
+  if (state.turn % 9 === 0 && currentWilds.length < Math.max(3, maxWild - Math.floor(state.factions.player.era))) {
+    const spots = state.tileKeys
+      .map((k) => state.tiles[k])
+      .filter(
+        (t) =>
+          isPassableLand(t) &&
+          !t.ownerId &&
+          t.vis !== 2 &&
+          !state.units.some((u) => u.q === t.q && u.r === t.r) &&
+          state.settlements.every((s) => hexDist(s, t) >= 3)
+      );
+    if (spots.length > 0) {
+      const pick = spots[Math.floor(Math.random() * spots.length)];
+      const kind: UnitType = state.factions.player.era >= 2 ? 'raider' : Math.random() < 0.5 ? 'wolf' : 'wild_mammoth';
+      state.units.push({
+        id: allocId(state, 'unit'),
+        type: kind,
+        ownerId: 'wild',
+        q: pick.q,
+        r: pick.r,
+        hp: UNITS[kind].maxHp,
+        maxHp: UNITS[kind].maxHp,
+        moves: UNITS[kind].moves,
+        maxMoves: UNITS[kind].moves,
+        xp: 0,
+        level: 1,
+        fortified: false,
+        autoExplore: false,
+        charges: 0,
+        acted: false,
+        facing: Math.random() < 0.5 ? -1 : 1,
+      });
+    }
+  }
+
+  for (const w of [...state.units.filter((u) => u.ownerId === 'wild')]) {
+    if (!state.units.some((u) => u.id === w.id)) continue;
+    w.moves = w.maxMoves;
+    w.acted = false;
+    const { reachable, attackableUnits } = computeUnitReach(state, w);
+    // Wild mammoths are proud/territorial (only strike if attacked/wounded or close with lower chance)
+    const strikeChance = w.type === 'wild_mammoth' ? (w.hp < w.maxHp ? 0.9 : aggro * 0.28) : aggro * 0.72;
+    if (attackableUnits.size > 0 && Math.random() < strikeChance) {
+      const target = [...attackableUnits.values()].sort((a, b) => a.hp - b.hp)[0];
+      // Protect migrating paleolithic hearth from unfair instant wipe on early turns
+      if (target.ownerId === 'player' && target.type === 'migrant' && state.turn < 14) continue;
+      attackUnit(state, w.id, target.id, lang, fx);
+      continue;
+    }
+    const opts = [...reachable.keys()]
+      .map((k) => state.tiles[k])
+      .filter((t) => state.settlements.every((s) => hexDist(s, t) >= 2));
+    if (opts.length > 0 && Math.random() < 0.55) {
+      const pick = opts[Math.floor(Math.random() * opts.length)];
+      moveUnit(state, w.id, pick, lang, fx);
+    }
+  }
+}
+
+export function checkVictoryOrDefeat(state: GameState, lang: Language, fx?: VisualEffectsBus): void {
+  if (state.gameOver || state.endless) return;
+  const player = state.factions.player;
+  const pScore = computeScore(state, 'player');
+
+  const finish = (victory: boolean, type: VictoryType, winnerName: string) => {
+    state.gameOver = {
+      victory,
+      type,
+      turn: state.turn,
+      score: pScore,
+      winnerName,
+    };
+    fx?.onSfx?.(victory ? 'victory' : 'defeat');
+    if (victory) fx?.onFlash?.('#fff0b3', 0.45);
+  };
+
+  // Defeat: no camps/settlements AND no unit capable of founding one
+  const hasCity = state.settlements.some((s) => s.ownerId === 'player');
+  const hasFounder = state.units.some((u) => u.ownerId === 'player' && UNITS[u.type].canFound);
+  if (!hasCity && !hasFounder) {
+    const lead = (['rival_1', 'rival_2'] as FactionId[])
+      .filter((r) => !state.factions[r].eliminated)
+      .sort((a, b) => computeScore(state, b).total - computeScore(state, a).total)[0];
+    finish(false, 'defeat', lead ? state.factions[lead].name : LOCALES[lang].units.wolf.name);
+    return;
+  }
+
+  // Conquest Triumph: both rival tribes eliminated
+  const rivalsAlive = (['rival_1', 'rival_2'] as FactionId[]).filter((r) => !state.factions[r].eliminated);
+  if (rivalsAlive.length === 0) {
+    finish(true, 'conquest', player.name);
+    return;
+  }
+
+  // Wonder Triumph: build 2 Classical Wonders
+  if (player.stats.wondersBuilt >= 2) {
+    finish(true, 'wonder', player.name);
+    return;
+  }
+
+  // Ascendant Golden Age Triumph: Philosophy + 3 connected cities
+  if (player.sparks.includes('philosophy') && getConnectedCityCount(state, 'player') >= 3) {
+    finish(true, 'ascendant', player.name);
+    return;
+  }
+
+  // Turn 100 Grand Legacy Crown
+  if (state.turn > state.maxTurns) {
+    const standings = (['player', 'rival_1', 'rival_2'] as FactionId[])
+      .filter((fid) => !state.factions[fid].eliminated)
+      .map((fid) => ({ fid, score: computeScore(state, fid).total }))
+      .sort((a, b) => b.score - a.score);
+    const top = standings[0];
+    const won = top.fid === 'player';
+    finish(won, won ? 'crown' : 'defeat', state.factions[top.fid].name);
+  }
+}
+
+export function endTurn(state: GameState, lang: Language, fx?: VisualEffectsBus): void {
+  if (state.gameOver) return;
+
+  // Execute economy & refresh for player
+  runFactionTurnEconomy(state, 'player', lang, fx);
+
+  // Slowly regenerate untouched wild richness globally
+  for (const k of state.tileKeys) {
+    const t = state.tiles[k];
+    if (isPassableLand(t) && t.richness < 100) {
+      const hasPaleoCampNear = state.settlements.some(
+        (s) => state.factions[s.ownerId].era === 0 && hexDist(s, t) <= 1
+      );
+      if (!hasPaleoCampNear) {
+        t.richness = Math.min(100, t.richness + 5);
+      }
+    }
+  }
+
+  // Run rival tribes & refresh their units first
+  for (const rid of ['rival_1', 'rival_2'] as FactionId[]) {
+    if (state.factions[rid].eliminated) continue;
+    for (const u of state.units) {
+      if (u.ownerId === rid) {
+        u.moves = u.maxMoves;
+        u.acted = false;
+        if (u.fortified && u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + 12);
+      }
+    }
+    runFactionTurnEconomy(state, rid, lang, fx);
+    runRivalAI(state, rid, lang, fx);
+  }
+
+  runWildsAI(state, lang, fx);
+
+  // Advance calendar
+  state.turn++;
+  fx?.onSfx?.(state.factions.player.era >= 2 ? 'turn_late' : 'turn_early');
+
+  // Refresh & gently heal player units
+  for (const u of state.units) {
+    if (u.ownerId !== 'player') continue;
+    if (u.fortified && u.hp < u.maxHp) {
+      const t = state.tiles[hexKey(u.q, u.r)];
+      const heal = t?.ownerId === 'player' ? 18 : 11;
+      u.hp = Math.min(u.maxHp, u.hp + heal);
+      fx?.onFloat?.(u, `+${heal}`, '#7ef296', 0.9);
+    } else if (!u.acted && u.hp < u.maxHp && state.tiles[hexKey(u.q, u.r)]?.ownerId === 'player') {
+      u.hp = Math.min(u.maxHp, u.hp + 8);
+    }
+    u.moves = u.maxMoves;
+    u.acted = false;
+  }
+
+  // Replan after rival turns and after each preceding march has taken its hex.
+  recomputePlayerVisibility(state);
+  for (const u of state.units) {
+    if (u.ownerId !== 'player' || state.gameOver) continue;
+    if (u.marchTo) advanceMarch(state, u, lang, fx);
+    else if (u.autoExplore) stepAutoExploreUnit(state, u, lang, fx);
+  }
+
+  recomputePlayerVisibility(state);
+  checkFirstContacts(state, lang, fx);
+  evaluateEurekas(state, 'player', lang, fx);
+  checkVictoryOrDefeat(state, lang, fx);
+}
+
+export function getNextAttentionTarget(state: GameState): { kind: 'unit'; unit: Unit } | { kind: 'settlement'; settlement: Settlement } | null {
+  const readyUnits = state.units.filter(
+    (u) => u.ownerId === 'player' && u.moves > 0 && !u.fortified && !u.autoExplore && !u.marchTo
+  );
+  if (readyUnits.length > 0) {
+    const curIdx = readyUnits.findIndex((u) => u.id === state.selectedUnitId);
+    return { kind: 'unit', unit: readyUnits[(curIdx + 1) % readyUnits.length] };
+  }
+  const idleCity = state.settlements.find((s) => s.ownerId === 'player' && !s.producing);
+  if (idleCity) {
+    return { kind: 'settlement', settlement: idleCity };
+  }
+  return null;
+}

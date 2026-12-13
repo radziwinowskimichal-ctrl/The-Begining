@@ -1,0 +1,8 @@
+{
+  "name": "Remix AETERNIS — Kroniki Epok 0.1",
+  "description": "Turowa gra strategiczna 4X od paleolitu po antyk w stylu cel-shading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

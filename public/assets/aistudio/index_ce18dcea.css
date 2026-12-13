@@ -1,0 +1,234 @@
+@import "tailwindcss";
+@import "@fontsource-variable/nunito";
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/cinzel";
+
+:root {
+  --ink: #2a1e17;
+  --ink-soft: #544032;
+  --parchment: #f8eed9;
+  --parchment-hi: #fffaf0;
+  --parchment-shade: #ead7b3;
+  --parchment-deep: #d6bc8c;
+  --amber: #e69d2c;
+  --amber-hi: #f7bf52;
+  --amber-shade: #b87114;
+  --emerald: #44995d;
+  --emerald-hi: #5eb878;
+  --emerald-shade: #2b6e40;
+  --crimson: #c94a3c;
+  --crimson-hi: #e06557;
+  --crimson-shade: #912c22;
+  --cobalt: #3c6ea8;
+  --cobalt-hi: #558cc9;
+  --cobalt-shade: #264b78;
+  --font-display: 'Fraunces Variable', Georgia, 'Times New Roman', serif;
+  --font-ui: 'Nunito Variable', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-title: 'Cinzel Variable', Georgia, serif;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-ui);
+  color: var(--ink);
+  overscroll-behavior: none;
+}
+
+button:focus-visible {
+  outline: 3px solid #1978aa;
+  outline-offset: 2px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Cel-shaded hand-inked parchment container */
+.cel-panel {
+  background: linear-gradient(180deg, var(--parchment-hi) 0%, var(--parchment) 14%, var(--parchment) 88%, var(--parchment-shade) 100%);
+  border: 2.5px solid var(--ink);
+  box-shadow: 0 4px 0 var(--ink), inset 0 2px 0 rgba(255, 255, 255, 0.72);
+  color: var(--ink);
+}
+
+.cel-panel-sm {
+  background: linear-gradient(180deg, var(--parchment-hi) 0%, var(--parchment) 20%, var(--parchment-shade) 100%);
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink), inset 0 1.5px 0 rgba(255, 255, 255, 0.68);
+  color: var(--ink);
+}
+
+.cel-card {
+  background: #fdf6e7;
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 0 rgba(42, 30, 23, 0.85);
+}
+
+/* Tactile cel-shaded buttons */
+.cel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  font-weight: 800;
+  border: 2.2px solid var(--ink);
+  background: linear-gradient(180deg, #fffaf0 0%, #f5e6c8 62%, #e6cea1 100%);
+  color: var(--ink);
+  box-shadow: 0 3px 0 var(--ink), inset 0 1.5px 0 rgba(255, 255, 255, 0.8);
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 90ms cubic-bezier(0.22, 1, 0.36, 1), filter 120ms ease;
+  cursor: pointer;
+}
+
+.cel-btn:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow: 0 4.5px 0 var(--ink), inset 0 1.5px 0 rgba(255, 255, 255, 0.9);
+  filter: brightness(1.03);
+}
+
+.cel-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.cel-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+  filter: saturate(0.55);
+}
+
+.cel-btn-gold {
+  background: linear-gradient(180deg, #ffda7d 0%, var(--amber-hi) 18%, var(--amber) 72%, var(--amber-shade) 100%);
+  color: #24160b;
+  box-shadow: 0 4px 0 var(--ink), inset 0 2px 0 rgba(255, 248, 220, 0.72);
+}
+
+.cel-btn-gold:hover:not(:disabled) {
+  box-shadow: 0 5.5px 0 var(--ink), inset 0 2px 0 rgba(255, 248, 220, 0.86);
+}
+
+.cel-btn-emerald {
+  background: linear-gradient(180deg, #7ed497 0%, var(--emerald-hi) 18%, var(--emerald) 74%, var(--emerald-shade) 100%);
+  color: #fffdf8;
+  text-shadow: 0 1.5px 0 rgba(22, 49, 28, 0.75);
+}
+
+.cel-btn-crimson {
+  background: linear-gradient(180deg, #f0897d 0%, var(--crimson-hi) 18%, var(--crimson) 74%, var(--crimson-shade) 100%);
+  color: #fffdf8;
+  text-shadow: 0 1.5px 0 rgba(62, 16, 12, 0.75);
+}
+
+.cel-btn-cobalt {
+  background: linear-gradient(180deg, #7cb0e8 0%, var(--cobalt-hi) 18%, var(--cobalt) 74%, var(--cobalt-shade) 100%);
+  color: #fffdf8;
+  text-shadow: 0 1.5px 0 rgba(16, 33, 56, 0.75);
+}
+
+.cel-scroll {
+  overflow-y: auto;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: #a98b5b #efe0c1;
+}
+
+.cel-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.cel-scroll::-webkit-scrollbar-track {
+  background: #efe0c1;
+  border-radius: 999px;
+}
+
+.cel-scroll::-webkit-scrollbar-thumb {
+  background: #a98b5b;
+  border: 1.5px solid #2a1e17;
+  border-radius: 999px;
+}
+
+@keyframes celPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes celSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes celBannerDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes celGlowPulse {
+  0%, 100% {
+    box-shadow: 0 4px 0 var(--ink), 0 0 0 0 rgba(247, 191, 82, 0.75), inset 0 2px 0 rgba(255, 250, 224, 0.8);
+  }
+  50% {
+    box-shadow: 0 4px 0 var(--ink), 0 0 0 10px rgba(247, 191, 82, 0), inset 0 2px 0 rgba(255, 250, 224, 0.95);
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-cel-pop {
+  animation: celPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-cel-slide {
+  animation: celSlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-cel-banner {
+  animation: celBannerDrop 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-glow-pulse {
+  animation: celGlowPulse 1.7s ease-in-out infinite;
+}
+
+.animate-float-slow {
+  animation: floatSlow 3.4s ease-in-out infinite;
+}

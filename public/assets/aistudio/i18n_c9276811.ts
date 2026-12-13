@@ -1,0 +1,1416 @@
+import type {
+  BuildingId,
+  DifficultyId,
+  DiplomacyStatus,
+  EraId,
+  ImprovementType,
+  Language,
+  MapSizeId,
+  ResourceType,
+  SparkId,
+  TerrainType,
+  TribePresetId,
+  UnitType,
+  VictoryType,
+} from './types';
+import { ERAS } from './data';
+
+interface LocaleDict {
+  title: string;
+  subtitle: string;
+  continueGame: string;
+  newGame: string;
+  loadGame: string;
+  saveGame: string;
+  saveLoad: string;
+  highScores: string;
+  resume: string;
+  restart: string;
+  mainMenu: string;
+  close: string;
+  cancel: string;
+  back: string;
+  startJourney: string;
+  pauseTitle: string;
+  endlessContinue: string;
+  turn: string;
+  turnShort: string;
+  score: string;
+  eraLabel: string;
+  erasAndSparks: string;
+  diplomacy: string;
+  nextTurn: string;
+  nextUnit: string;
+  cityOrder: string;
+  endTurnHint: string;
+  mute: string;
+  unmute: string;
+  chooseTribe: string;
+  mapSize: string;
+  difficulty: string;
+  autosave: string;
+  emptySlot: string;
+  slotLabel: string;
+  saveHere: string;
+  overwrite: string;
+  load: string;
+  delete: string;
+  savedOk: string;
+  loadedOk: string;
+  saveNamePlaceholder: string;
+  noHighScores: string;
+  rank: string;
+  tribe: string;
+  outcome: string;
+  date: string;
+  victoryTitle: string;
+  defeatTitle: string;
+  winnerWas: string;
+  scoreBreakdown: string;
+  sbSettlements: string;
+  sbEra: string;
+  sbTerritory: string;
+  sbTrade: string;
+  sbWonders: string;
+  sbTotal: string;
+  organicRules: string;
+  maxSettlements: string;
+  maxPop: string;
+  campMobile: string;
+  campFixed: string;
+  roadsUnlocked: string;
+  roadsLocked: string;
+  depletionActive: string;
+  depletionNone: string;
+  advanceEra: string;
+  ascendReady: string;
+  ascendLocked: string;
+  oneMoreDiscovery: string;
+  unlocked: string;
+  igniteSpark: string;
+  needLore: string;
+  eurekaDone: string;
+  eurekaLabel: string;
+  catalystBadge: string;
+  currentEra: string;
+  eraReached: string;
+  continueBtn: string;
+  technologies: string;
+  techTree: string;
+  techTreeHint: string;
+  selectTech: string;
+  prerequisites: string;
+  noPrerequisites: string;
+  missingPrerequisites: string;
+  buildingCodex: string;
+  tutorial: string;
+  tutorialTitle: string;
+  tutorialNext: string;
+  tutorialBack: string;
+  tutorialStart: string;
+  browseEra: string;
+  unitsTab: string;
+  buildingsTab: string;
+  wondersBadge: string;
+  producing: string;
+  chooseProduction: string;
+  idle: string;
+  buyWithGold: string;
+  built: string;
+  requiresSpark: string;
+  requiresEra: string;
+  capReached: string;
+  wonderClaimed: string;
+  yields: string;
+  food: string;
+  prod: string;
+  lore: string;
+  gold: string;
+  richness: string;
+  hp: string;
+  moves: string;
+  strength: string;
+  ranged: string;
+  charges: string;
+  level: string;
+  defense: string;
+  fortified: string;
+  territoryCapTooltip: string;
+  settlementTiers: Record<EraId, string>;
+  unitOrders: string;
+  actMove: string;
+  actAttack: string;
+  actImprove: string;
+  pickMove: string;
+  pickAttack: string;
+  noPath: string;
+  unexplored: string;
+  arriving: string;
+  routeBlocked: string;
+  routeComplete: string;
+  marching: string;
+  stopMarch: string;
+  redirect: string;
+  zoomIn: string;
+  zoomOut: string;
+  toggleYields: string;
+  workedTile: string;
+  moveCost: string;
+  impassable: string;
+  riverLabel: string;
+  roadTrail: string;
+  roadStone: string;
+  fogTitle: string;
+  shroudLabel: string;
+  wildOwner: string;
+  yourTribe: string;
+  ownerLabel: string;
+  turnsToAfford: string;
+  actForage: string;
+  actPackCamp: string;
+  actFoundCamp: string;
+  actFoundCity: string;
+  actFarm: string;
+  actPasture: string;
+  actQuarry: string;
+  actLumber: string;
+  actTradeRoute: string;
+  actFortify: string;
+  actAutoExplore: string;
+  actStopAuto: string;
+  actCityStrike: string;
+  actSkip: string;
+  actHome: string;
+  noValidTradeTarget: string;
+  tooCloseToCity: string;
+  cantFoundHere: string;
+  tileDepleted: string;
+  packedCampInfo: string;
+  // Diplomacy
+  noRivalsMet: string;
+  relation: string;
+  offerPeace: string;
+  signTrade: string;
+  sendGift: string;
+  declareWar: string;
+  dipStatus: Record<DiplomacyStatus, string>;
+  dipGreeting: Record<DiplomacyStatus, string>;
+  tradePactBonus: string;
+  // Controls compact legend
+  controlsTitle: string;
+  ctrlPan: string;
+  ctrlZoom: string;
+  ctrlNext: string;
+  ctrlMove: string;
+  ctrlStop: string;
+  ctrlTurn: string;
+  ctrlSave: string;
+  ctrlYields: string;
+  ctrlTech: string;
+  // Subtle early hints
+  hints: [string, string, string, string];
+  // Dynamic toasts & floaters
+  toastAutosaved: string;
+  toastNewEra: string;
+  toastEureka: string;
+  toastSpark: string;
+  toastRelicLore: string;
+  toastRelicFood: string;
+  toastRelicGold: string;
+  toastFounded: string;
+  toastCampPacked: string;
+  toastBorderPop: string;
+  toastGrowth: string;
+  toastPopCapped: string;
+  toastDepletedWarn: string;
+  toastTradeOpen: string;
+  toastBuilt: string;
+  toastWonderBuilt: string;
+  toastTrained: string;
+  toastRivalMet: string;
+  toastMammothTrophy: string;
+  toastCityCaptured: string;
+  toastWarDeclared: string;
+  toastPeaceSigned: string;
+  toastTradeSigned: string;
+  toastGiftSent: string;
+  toastRivalEra: string;
+  toastNotEnoughGold: string;
+  toastCityStruck: string;
+  floatEureka: string;
+  floatRelic: string;
+  floatPromoted: string;
+  floatCampMoved: string;
+  floatDepleted: string;
+  // Dictionaries
+  eras: Record<EraId, { name: string; tagline: string; changes: string[] }>;
+  sparks: Record<SparkId, { name: string; effect: string; eureka: string }>;
+  units: Record<UnitType, { name: string; role: string }>;
+  buildings: Record<BuildingId, { name: string; desc: string }>;
+  terrains: Record<TerrainType, string>;
+  resources: Record<ResourceType, string>;
+  improvements: Record<ImprovementType, string>;
+  tribes: Record<TribePresetId, { name: string; bonus: string }>;
+  mapSizes: Record<MapSizeId, { name: string; desc: string }>;
+  difficulties: Record<DifficultyId, { name: string; desc: string }>;
+  victories: Record<VictoryType, string>;
+}
+
+const PL: LocaleDict = {
+  title: 'AETERNIS',
+  subtitle: 'Kroniki Epok',
+  continueGame: 'Kontynuuj',
+  newGame: 'Nowa Gra',
+  loadGame: 'Wczytaj Grę',
+  saveGame: 'Zapisz Grę',
+  saveLoad: 'Zapisy Kroniki',
+  highScores: 'Tablica Rekordów',
+  resume: 'Wznów Grę',
+  restart: 'Zagraj Ponownie',
+  mainMenu: 'Menu Główne',
+  close: 'Zamknij',
+  cancel: 'Anuluj',
+  back: 'Wróć',
+  startJourney: 'Rozpocznij Epokę',
+  pauseTitle: 'Pauza',
+  endlessContinue: 'Graj Dalej (Bez Limitu)',
+  turn: 'Tura',
+  turnShort: 'T',
+  score: 'Wynik',
+  eraLabel: 'Epoka',
+  erasAndSparks: 'Epoki i Odkrycia',
+  diplomacy: 'Dyplomacja',
+  nextTurn: 'Następna Tura',
+  nextUnit: 'Jednostka',
+  cityOrder: 'Rozkaz',
+  endTurnHint: 'Zakończ turę',
+  mute: 'Wycisz dźwięk',
+  unmute: 'Włącz dźwięk',
+  chooseTribe: 'Wybierz Plemię',
+  mapSize: 'Rozmiar Świata',
+  difficulty: 'Poziom Trudności',
+  autosave: 'Autozapis',
+  emptySlot: 'Pusty slot kroniki',
+  slotLabel: 'Kronika',
+  saveHere: 'Zapisz',
+  overwrite: 'Nadpisz',
+  load: 'Wczytaj',
+  delete: 'Usuń',
+  savedOk: 'Zapisano kronikę!',
+  loadedOk: 'Wczytano kronikę!',
+  saveNamePlaceholder: 'Nazwa zapisu...',
+  noHighScores: 'Brak ukończonych kronik. Poprowadź lud przez wieki!',
+  rank: '#',
+  tribe: 'Plemię',
+  outcome: 'Zakończenie',
+  date: 'Data',
+  victoryTitle: 'Wieczna Chwała!',
+  defeatTitle: 'Zmierzch Plemienia',
+  winnerWas: 'Zwycięzca',
+  scoreBreakdown: 'Podsumowanie Dziedzictwa',
+  sbSettlements: 'Osady i Populacja',
+  sbEra: 'Epoka i Odkrycia',
+  sbTerritory: 'Ziemie i Ulepszenia',
+  sbTrade: 'Szlaki i Złoto',
+  sbWonders: 'Cuda i Triumfy',
+  sbTotal: 'Łączny Wynik',
+  organicRules: 'Prawa Epoki',
+  maxSettlements: 'Limit osad',
+  maxPop: 'Maks. populacja',
+  campMobile: 'Mobilne obozowisko',
+  campFixed: 'Stałe osadnictwo',
+  roadsUnlocked: 'Drogi i karawany',
+  roadsLocked: 'Brak sieci dróg',
+  depletionActive: 'Dzikie zasoby wyczerpują się',
+  depletionNone: 'Zrównoważone rolnictwo',
+  advanceEra: 'Wejdź w nową epokę',
+  ascendReady: 'Nowa Epoka!',
+  ascendLocked: 'Do awansu: {0} i dowolna inna technologia tej epoki.',
+  oneMoreDiscovery: 'Odkryj jeszcze jedną technologię bieżącej epoki.',
+  unlocked: 'Odkryto',
+  igniteSpark: 'Odkryj',
+  needLore: 'Brak wiedzy',
+  eurekaDone: 'Eureka! -30% kosztu',
+  eurekaLabel: 'Eureka',
+  catalystBadge: 'Katalizator',
+  currentEra: 'Obecna',
+  eraReached: 'Nadeszła nowa era!',
+  continueBtn: 'Kontynuuj podróż',
+  technologies: 'Technologie',
+  techTree: 'Drzewko technologii',
+  techTreeHint: 'Badania rozwijają się w poziomie. Odkryj technologię, aby otworzyć zależne od niej gałęzie. Nie da się przeskoczyć epoki — żelazo wymaga brązu, a pismo wcześniejszego kultu kamienia.',
+  selectTech: 'Wybierz technologię, aby zobaczyć szczegóły.',
+  prerequisites: 'Wymagane wcześniej',
+  noPrerequisites: 'Technologia startowa',
+  missingPrerequisites: 'Brakuje wcześniejszych odkryć',
+  buildingCodex: 'Katalog budowli',
+  tutorial: 'Samouczek',
+  tutorialTitle: 'Jak zagrać w AETERNIS',
+  tutorialNext: 'Dalej',
+  tutorialBack: 'Wstecz',
+  tutorialStart: 'Zacznij grę',
+  browseEra: 'Poznaj epokę',
+  unitsTab: 'Jednostki',
+  buildingsTab: 'Budowle',
+  wondersBadge: 'Cud',
+  producing: 'W budowie',
+  chooseProduction: 'Wybierz projekt',
+  idle: 'Bezczynne',
+  buyWithGold: 'Kup',
+  built: 'Zbudowano',
+  requiresSpark: 'Wymaga',
+  requiresEra: 'Od epoki',
+  capReached: 'Limit epoki',
+  wonderClaimed: 'Wybudowany',
+  yields: 'Plony',
+  food: 'Żywność',
+  prod: 'Produkcja',
+  lore: 'Wiedza',
+  gold: 'Bursztyn / Złoto',
+  richness: 'Zasobność łowisk',
+  hp: 'Zdrowie',
+  moves: 'Ruch',
+  strength: 'Siła',
+  ranged: 'Dystans',
+  charges: 'Ładunki',
+  level: 'Poz.',
+  defense: 'Obrona',
+  fortified: 'Ufortyfik.',
+  territoryCapTooltip: 'Liczba osad ograniczona obecną epoką. Awansuj epokę, by rosnąć organicznie.',
+  settlementTiers: {
+    0: 'Obozowisko',
+    1: 'Osada',
+    2: 'Gród',
+    3: 'Polis',
+  },
+  unitOrders: 'Rozkazy jednostki',
+  actMove: 'Ruch',
+  actAttack: 'Atak',
+  actImprove: 'Ulepsz',
+  pickMove: 'Wskaż cel. Liczby na szlaku oznaczają tury.',
+  pickAttack: 'Wybierz cel zaznaczony na czerwono.',
+  noPath: 'Nie można dotrzeć na to pole.',
+  unexplored: 'Wybierz odkryte pole lądowe.',
+  arriving: 'Pola: {0}  /  Podróż: {1} tur',
+  routeBlocked: '{0}: droga zablokowana. Marsz przerwany.',
+  routeComplete: '{0}: cel osiągnięty!',
+  marching: 'W marszu',
+  stopMarch: 'Przerwij marsz',
+  redirect: 'Zmień cel',
+  zoomIn: 'Przybliż',
+  zoomOut: 'Oddal',
+  toggleYields: 'Ikony plonów',
+  workedTile: 'Uprawiane pole',
+  moveCost: 'Koszt ruchu',
+  impassable: 'Nieprzekraczalne',
+  riverLabel: 'Rzeka (+1 żywn.)',
+  roadTrail: 'Udeptany trakt',
+  roadStone: 'Kamienna droga',
+  fogTitle: 'Nieznane ziemie',
+  shroudLabel: 'Poza wzrokiem',
+  wildOwner: 'Dzicz',
+  yourTribe: 'Twoje plemię',
+  ownerLabel: 'Władanie',
+  turnsToAfford: 'za ~{0}T',
+  actForage: 'Zbieraj',
+  actPackCamp: 'Zwiń obóz',
+  actFoundCamp: 'Rozbij obóz',
+  actFoundCity: 'Załóż osadę',
+  actFarm: 'Farma',
+  actPasture: 'Pastwisko',
+  actQuarry: 'Kamieniołom',
+  actLumber: 'Tartak',
+  actTradeRoute: 'Otwórz szlak',
+  actFortify: 'Ufortyfikuj',
+  actAutoExplore: 'Zwiad',
+  actStopAuto: 'Stop zwiadu',
+  actCityStrike: 'Ostrzał',
+  actSkip: 'Czekaj',
+  actHome: 'Stolica',
+  noValidTradeTarget: 'Potrzebujesz 2 niepołączonych osad',
+  tooCloseToCity: 'Za blisko innej osady',
+  cantFoundHere: 'Nie można osiedlić się tutaj',
+  tileDepleted: 'Ten teren jest już ogołocony — poczekaj lub wędruj!',
+  packedCampInfo: 'Przenosi populację i budowle obozu na nowe łowiska',
+  noRivalsMet: 'Nie napotkano jeszcze innych plemion. Wysyłaj zwiadowców poza mgłę.',
+  relation: 'Relacje',
+  offerPeace: 'Zawrzyj pokój',
+  signTrade: 'Pakt handlowy',
+  sendGift: 'Wyślij dar (25)',
+  declareWar: 'Wypowiedz wojnę',
+  dipStatus: {
+    unmet: 'Nieznane',
+    peace: 'Pokój',
+    trade: 'Handel',
+    war: 'Wojna',
+  },
+  dipGreeting: {
+    unmet: 'Wędrowcy na horyzoncie...',
+    peace: 'Niech nasze ogniska płoną spokojnie po obu stronach rzeki.',
+    trade: 'Nasze karawany mnożą mądrość i dostatek obu ludów.',
+    war: 'Nasze włócznie rozstrzygną, kto przetrwa w kronikach!',
+  },
+  tradePactBonus: '+2 Wiedzy i +3 Złota / turę dla obu stron',
+  controlsTitle: 'Sterowanie',
+  ctrlPan: 'WASD, strzałki lub przeciąganie: kamera',
+  ctrlZoom: 'Kółko, gest dwoma palcami lub + / -: zbliżenie',
+  ctrlNext: 'PPM: menu jednostki, Tab: następna jednostka',
+  ctrlMove: 'G: ruch, R: atak, strzałki i Enter: wybór celu',
+  ctrlStop: 'Esc: anuluj wybór celu, X: przerwij marsz',
+  ctrlTurn: 'Spacja: rozkazy, Shift+Enter: zakończ turę',
+  ctrlSave: 'Ctrl+S: zapisy, H: stolica',
+  ctrlYields: 'Y: pokaż lub ukryj ikony plonów na mapie',
+  ctrlTech: 'T: epoki, Esc: zamknij menu lub włącz pauzę',
+  hints: [
+    'Wybierz „Ruch” i wskaż cel. Marsz może potrwać kilka tur.',
+    'Użyj „Zbieraj”, by zdobyć żywność i wiedzę. Szukaj też świecących reliktów.',
+    'Otwórz panel Epok u góry (T), gdy zbierzesz wiedzę na pierwsze iskry cywilizacji.',
+    'Gdy zasobność przy obozie spadnie, kliknij obozowisko i wybierz „Zwiń obóz”, by przenieść lud na żyźniejsze ziemie!',
+  ],
+  toastAutosaved: 'Wykonano autozapis',
+  toastNewEra: 'Wkroczono w nową epokę: {0}!',
+  toastEureka: 'EUREKA! {0} (-30% kosztu)',
+  toastSpark: 'Odkryto: {0}!',
+  toastRelicLore: 'Starożytna jaskinia! +{0} Wiedzy',
+  toastRelicFood: 'Obfita dolina! +{0} Żywności',
+  toastRelicGold: 'Skarb bursztynu! +{0} Złota',
+  toastFounded: 'Założono: {0}!',
+  toastCampPacked: 'Obóz zwinięty — poprowadź lud na nowe ziemie!',
+  toastBorderPop: '{0} poszerza swoje granice',
+  toastGrowth: '{0} osiąga populację {1}!',
+  toastPopCapped: '{0} osiągnęło limit epoki ({1}). Odkryj następną epokę!',
+  toastDepletedWarn: 'Łowiska wokół {0} słabną — rozważ migrację obozu.',
+  toastTradeOpen: 'Otwarto szlak handlowy: {0} ↔ {1}!',
+  toastBuilt: '{0}: ukończono {1}!',
+  toastWonderBuilt: 'CUD ŚWIATA! {0} wzniosło: {1}!',
+  toastTrained: '{0}: gotowa jednostka — {1}',
+  toastRivalMet: 'Spotkano plemię: {0}!',
+  toastMammothTrophy: 'Wielkie łowy! +{0} Żywności, +{1} Wiedzy',
+  toastCityCaptured: 'Zdobyto {0}!',
+  toastWarDeclared: 'Wojna z plemieniem {0}!',
+  toastPeaceSigned: 'Podpisano pokój z {0}.',
+  toastTradeSigned: 'Pakt handlowy z {0}!',
+  toastGiftSent: 'Wysłano dary do {0} (+25 relacji).',
+  toastRivalEra: '{0} wkracza w epokę: {1}.',
+  toastNotEnoughGold: 'Za mało złota!',
+  toastCityStruck: '{0} ostrzeliwuje wroga za {1}!',
+  floatEureka: 'EUREKA!',
+  floatRelic: 'RELIKT!',
+  floatPromoted: 'AWANS ★',
+  floatCampMoved: 'NOWY OBÓZ!',
+  floatDepleted: 'Ubogo',
+  eras: {
+    0: {
+      name: 'Paleolit',
+      tagline: 'Ogień, łowy i wędrówka za stadami',
+      changes: ['1 mobilne obozowisko (maks. pop. 2)', 'Zasoby wokół obozu powoli się wyczerpują', 'Zbieractwo i łowy budzą pierwsze iskry wiedzy'],
+    },
+    1: {
+      name: 'Neolit',
+      tagline: 'Pierwsze korzenie, ziarno i święte kamienie',
+      changes: ['Obozowisko zamienia się w stałą Osadę', 'Limit rośnie do 2 osad (maks. pop. 5)', 'Odblokowano Rzemieślnika, Pioniera, farmy i megality'],
+    },
+    2: {
+      name: 'Epoka Brązu',
+      tagline: 'Warowne grody, koło i karawany',
+      changes: ['Osady rozkwitają w potężne Grody', 'Limit rośnie do 4 grodów (maks. pop. 8)', 'Odblokowano drogi, Karawany, Włóczników i Łuczników'],
+    },
+    3: {
+      name: 'Antyk',
+      tagline: 'Marmurowe polis, prawo i cuda świata',
+      changes: ['Grody przeistaczają się w monumentalne Polis', 'Ekspansja aż do 8 miast (maks. pop. 14)', 'Odblokowano Gwardzistów, Katapulty i 3 Cuda Świata'],
+    },
+  },
+  sparks: {
+    fire: { name: 'Opanowanie Ognia', effect: '+1 Wiedzy/turę, +1 zasięgu widzenia obozu', eureka: 'Zbierz zasoby lub upoluj zwierzynę 2 razy' },
+    basketry: { name: 'Plecionkarstwo', effect: 'Zbieranie: +2 żywności i zużycie 22 zamiast 34 pkt zasobności.', eureka: 'Zbierz zasoby 4 razy' },
+    tracking: { name: 'Tropienie', effect: 'Zbieracze i łowcy widzą o 1 pole dalej.', eureka: 'Pokonaj jednostkami łącznie 6 pól' },
+    flint: { name: 'Obróbka Krzemienia', effect: '+4 siły dla Łowców i Zbieraczy', eureka: 'Wejdź na wzgórza lub złoże kamienia' },
+    hideworking: { name: 'Wyprawianie skór', effect: '+1 punkt ruchu dla wędrownego ogniska i pionierów.', eureka: 'Zbuduj suszarnię skór' },
+    grain: { name: 'Siew Dzikich Zbóż', effect: '+1 Żywności w centrum osady • otwiera Neolit', eureka: 'Zbieraj żywność nad rzeką lub na łące' },
+    pottery: { name: 'Ceramika', effect: 'Odblokowuje Spichlerz (+3 Żywności, +1 limitu pop.)', eureka: 'Zbuduj pierwszą Farmę' },
+    irrigation: { name: 'Nawadnianie', effect: '+2 żywności z każdej farmy.', eureka: 'Zbuduj 2 farmy' },
+    husbandry: { name: 'Hodowla zwierząt', effect: '+1 do produkcji i +2 złota z każdego pastwiska.', eureka: 'Miej pastwisko na swoim terytorium' },
+    megaliths: { name: 'Kult Megalitów', effect: 'Odblokowuje Krąg Megalityczny (+3 Wiedzy)', eureka: 'Osiągnij pop. 3 lub odkryj Relikt' },
+    carpentry: { name: 'Ciesielstwo', effect: 'Rzemieślnicy zyskują 1 ładunek, a tartaki +1 do produkcji.', eureka: 'Miej tartak na swoim terytorium' },
+    bronze_work: { name: 'Wytop Brązu', effect: '+1 Produkcji z wzgórz/kopalń • otwiera Epokę Brązu', eureka: 'Zbuduj Kamieniołom' },
+    wheel: { name: 'Koło i Trakty', effect: '+2 Złota ze szlaków, +1 ruchu Karawan', eureka: 'Przejdź łącznie 18 pól jednostkami' },
+    sailing: { name: 'Żegluga przybrzeżna', effect: '+2 żywności i +2 złota z każdego pola wybrzeża.', eureka: 'Obejmij granicami 2 pola wybrzeża' },
+    calendar: { name: 'Kalendarz słoneczny', effect: '+1 do produkcji z każdej farmy i +2 żywności ze spichlerza.', eureka: 'Osiągnij 5 mieszkańców w jednej osadzie' },
+    writing: { name: 'Pismo Klinowe', effect: 'Odblokowuje Dom Tabliczek (+4 Wiedzy)', eureka: 'Poznaj inne plemię lub wznieś Megalit' },
+    weights: { name: 'Wagi i miary', effect: '+2 do produkcji i +1 wiedzy w każdej osadzie na szlaku handlowym.', eureka: 'Otwórz szlak handlowy karawaną' },
+    masonry: { name: 'Prawo i Murarstwo', effect: '+30 HP osad • otwiera Antyk', eureka: 'Posiadaj 2 osady lub utwórz szlak handlowy' },
+    iron_craft: { name: 'Kowalstwo Żelaza', effect: '+5 siły wszystkich jednostek walczących', eureka: 'Wygraj 3 starcia bojowe' },
+    coinage: { name: 'Mennictwo', effect: 'Zakup jednostek i budowli kosztuje o 20% mniej złota.', eureka: 'Zgromadź 150 złota' },
+    watermill: { name: 'Młyny wodne', effect: '+4 do produkcji w miastach nad rzeką lub z akweduktem.', eureka: 'Zbuduj akwedukt' },
+    architecture: { name: 'Architektura', effect: 'Odblokowuje Katapultę, +15% tempa budowy Cudów', eureka: 'Osiągnij populację 6 w mieście' },
+    theatre: { name: 'Teatr', effect: '+35 punktów za każde miasto i +3 kultury na turę do rozwoju jego granic.', eureka: 'Zbuduj akademię' },
+    philosophy: { name: 'Filozofia Złotego Wieku', effect: '+150 pkt • z 3 połączonymi miastami daje Triumf!', eureka: 'Ukończ Cud Świata lub zdobądź 8 odkryć' },
+  },
+  units: {
+    forager: { name: 'Zbieracze', role: 'Zwiad i zbieranie dzikiej żywności' },
+    hunter: { name: 'Łowcy', role: 'Polowania na bestie i wczesna obrona' },
+    migrant: { name: 'Wędrowne Ognisko', role: 'Rozbija przeniesiony obóz na nowym polu' },
+    artisan: { name: 'Rzemieślnik', role: 'Buduje farmy, pastwiska, tartaki i kamieniołomy' },
+    pioneer: { name: 'Pionier', role: 'Zakłada nową stałą osadę' },
+    spearman: { name: 'Włócznicy', role: 'Wytrzymała piechota z brązu' },
+    archer: { name: 'Łucznicy', role: 'Ostrzał z odległości 2 pól' },
+    caravan: { name: 'Karawana', role: 'Tworzy drogę i stały szlak handlowy' },
+    legionary: { name: 'Gwardziści', role: 'Elitarna ciężka piechota antyku' },
+    catapult: { name: 'Katapulta', role: 'Machina oblężnicza o potężnym zasięgu' },
+    wolf: { name: 'Wataha Wilków', role: 'Dzikie drapieżniki' },
+    wild_mammoth: { name: 'Dziki Mamut', role: 'Potężna zwierzyna — bogate trofeum!' },
+    raider: { name: 'Łupieżcy', role: 'Wrodzy rabusie pogranicza' },
+  },
+  buildings: {
+    totem: { name: 'Totem Ogniska', desc: '+2 Wiedzy na turę' },
+    drying_rack: { name: 'Suszarnia Skór', desc: '+2 Żywności, +1 Produkcji' },
+    granary: { name: 'Spichlerz', desc: '+3 Żywności, +1 limitu populacji' },
+    megalith: { name: 'Krąg Megalityczny', desc: '+3 Wiedzy, szybszy wzrost granic' },
+    palisade: { name: 'Palisada', desc: '+35 HP i możliwość ostrzału wrogów' },
+    foundry: { name: 'Odlewnia Brązu', desc: '+4 Produkcji na turę' },
+    agora: { name: 'Targowisko', desc: '+5 Złota, +1 Żywności' },
+    tablet_house: { name: 'Dom Tabliczek', desc: '+4 Wiedzy na turę' },
+    ramparts: { name: 'Wały Obronne', desc: '+60 HP, +1 Produkcji, ostrzał' },
+    aqueduct: { name: 'Akwedukt', desc: '+5 Żywności, +2 Prod., +3 limitu pop.' },
+    academy: { name: 'Akademia', desc: '+6 Wiedzy, +2 Złota' },
+    wonder_library: { name: 'Wielka Biblioteka', desc: 'Cud: +10 Wiedzy, +4 Złota, +220 pkt' },
+    wonder_citadel: { name: 'Cytadela Słońca', desc: 'Cud: +10 Prod., +80 HP, +220 pkt' },
+    wonder_forum: { name: 'Wielkie Forum', desc: 'Cud: +14 Złota, +6 Żywności, +220 pkt' },
+  },
+  terrains: {
+    water: 'Głębokie morze',
+    coast: 'Wybrzeże',
+    plains: 'Łąki',
+    forest: 'Puszcza',
+    hills: 'Wzgórza',
+    mountain: 'Góry',
+  },
+  resources: {
+    mammoth: 'Stado mamutów',
+    berries: 'Dzikie jagody',
+    wheat: 'Dzikie zboże',
+    stone: 'Krzemień i kamień',
+    copper: 'Ruda miedzi',
+    relic: 'Starożytny relikt',
+    cattle: 'Stada bydła',
+  },
+  improvements: {
+    farm: 'Farma',
+    pasture: 'Pastwisko',
+    quarry: 'Kamieniołom',
+    lumber: 'Tartak',
+    camp_hearth: 'Ognisko',
+  },
+  tribes: {
+    solarii: { name: 'Solarii', bonus: '+1 Wiedzy/turę i szybsze odkrycia' },
+    sylvanii: { name: 'Sylvanii', bonus: '+1 Żywności w stolicy i +1 ruchu Zbieraczy' },
+    ferran: { name: 'Ferran', bonus: '+1 Produkcji w osadach i +3 siły w walce' },
+  },
+  mapSizes: {
+    compact: { name: 'Archipelag', desc: '14×10 • wartkie starcie' },
+    standard: { name: 'Kontynent', desc: '17×12 • zalecany balans' },
+    expansive: { name: 'Wielkie Ziemie', desc: '21×14 • szeroka ekspansja' },
+  },
+  difficulties: {
+    peaceful: { name: 'Spokojny', desc: 'Łagodna natura, więcej wiedzy' },
+    balanced: { name: 'Wódz', desc: 'Zrównoważeni rywale' },
+    fierce: { name: 'Zdobywca', desc: 'Ambitne, waleczne plemiona' },
+  },
+  victories: {
+    crown: 'Korona Dziedzictwa',
+    wonder: 'Triumf Cudów',
+    ascendant: 'Złoty Wiek',
+    conquest: 'Triumf Podboju',
+    defeat: 'Upadek',
+  },
+};
+
+const DE: LocaleDict = {
+  title: 'AETERNIS',
+  subtitle: 'Chroniken der Zeitalter',
+  continueGame: 'Fortsetzen',
+  newGame: 'Neues Spiel',
+  loadGame: 'Spiel laden',
+  saveGame: 'Speichern',
+  saveLoad: 'Chronik-Speicher',
+  highScores: 'Bestenliste',
+  resume: 'Weiterspielen',
+  restart: 'Neu starten',
+  mainMenu: 'Hauptmenü',
+  close: 'Schließen',
+  cancel: 'Abbrechen',
+  back: 'Zurück',
+  startJourney: 'Zeitalter beginnen',
+  pauseTitle: 'Pause',
+  endlessContinue: 'Endlos weiterspielen',
+  turn: 'Runde',
+  turnShort: 'R',
+  score: 'Punkte',
+  eraLabel: 'Epoche',
+  erasAndSparks: 'Epochen & Funken',
+  diplomacy: 'Diplomatie',
+  nextTurn: 'Nächste Runde',
+  nextUnit: 'Einheit',
+  cityOrder: 'Befehl',
+  endTurnHint: 'Runde beenden',
+  mute: 'Ton aus',
+  unmute: 'Ton an',
+  chooseTribe: 'Stamm wählen',
+  mapSize: 'Weltgröße',
+  difficulty: 'Schwierigkeit',
+  autosave: 'Autosave',
+  emptySlot: 'Freier Speicherplatz',
+  slotLabel: 'Chronik',
+  saveHere: 'Speichern',
+  overwrite: 'Überschreiben',
+  load: 'Laden',
+  delete: 'Löschen',
+  savedOk: 'Chronik gespeichert!',
+  loadedOk: 'Chronik geladen!',
+  saveNamePlaceholder: 'Speichername...',
+  noHighScores: 'Noch keine Chroniken vollendet. Führe dein Volk durch die Zeit!',
+  rank: '#',
+  tribe: 'Stamm',
+  outcome: 'Ausgang',
+  date: 'Datum',
+  victoryTitle: 'Ewiger Ruhm!',
+  defeatTitle: 'Dämmerung des Stammes',
+  winnerWas: 'Sieger',
+  scoreBreakdown: 'Vermächtnis-Wertung',
+  sbSettlements: 'Siedlungen & Volk',
+  sbEra: 'Epoche & Wissen',
+  sbTerritory: 'Land & Ausbauten',
+  sbTrade: 'Handel & Gold',
+  sbWonders: 'Wunder & Ruhm',
+  sbTotal: 'Gesamtpunkte',
+  organicRules: 'Gesetze der Epoche',
+  maxSettlements: 'Siedlungslimit',
+  maxPop: 'Max. Bevölkerung',
+  campMobile: 'Mobiles Lager',
+  campFixed: 'Feste Siedlungen',
+  roadsUnlocked: 'Straßen & Karawanen',
+  roadsLocked: 'Noch kein Straßennetz',
+  depletionActive: 'Wildgründe erschöpfen sich',
+  depletionNone: 'Nachhaltiger Ackerbau',
+  advanceEra: 'Neue Epoche einläuten',
+  ascendReady: 'Neue Epoche!',
+  ascendLocked: 'Für den Aufstieg: {0} und eine weitere Technologie dieser Epoche.',
+  oneMoreDiscovery: 'Erforsche eine weitere Technologie der aktuellen Epoche.',
+  unlocked: 'Entdeckt',
+  igniteSpark: 'Entdecken',
+  needLore: 'Zu wenig Wissen',
+  eurekaDone: 'Heureka! -30% Kosten',
+  eurekaLabel: 'Heureka',
+  catalystBadge: 'Katalysator',
+  currentEra: 'Aktiv',
+  eraReached: 'Ein neues Zeitalter bricht an!',
+  continueBtn: 'Reise fortsetzen',
+  technologies: 'Technologien',
+  techTree: 'Technologiebaum',
+  techTreeHint: 'Forschung wächst von links nach rechts. Entdecke eine Technologie, um abhängige Zweige freizuschalten. Epochen lassen sich nicht überspringen — Eisen braucht Bronze, Schrift den frühen Steinkult.',
+  selectTech: 'Wähle eine Technologie für Details.',
+  prerequisites: 'Benötigt vorher',
+  noPrerequisites: 'Starttechnologie',
+  missingPrerequisites: 'Frühere Entdeckungen fehlen',
+  buildingCodex: 'Gebäudekatalog',
+  tutorial: 'Tutorial',
+  tutorialTitle: 'So spielst du AETERNIS',
+  tutorialNext: 'Weiter',
+  tutorialBack: 'Zurück',
+  tutorialStart: 'Spiel starten',
+  browseEra: 'Epoche erkunden',
+  unitsTab: 'Einheiten',
+  buildingsTab: 'Bauten',
+  wondersBadge: 'Wunder',
+  producing: 'In Arbeit',
+  chooseProduction: 'Projekt wählen',
+  idle: 'Untätig',
+  buyWithGold: 'Kaufen',
+  built: 'Erbaut',
+  requiresSpark: 'Benötigt',
+  requiresEra: 'Ab Epoche',
+  capReached: 'Epochenlimit',
+  wonderClaimed: 'Bereits erbaut',
+  yields: 'Erträge',
+  food: 'Nahrung',
+  prod: 'Produktion',
+  lore: 'Wissen',
+  gold: 'Bernstein / Gold',
+  richness: 'Wildreichtum',
+  hp: 'Leben',
+  moves: 'Züge',
+  strength: 'Stärke',
+  ranged: 'Fernkampf',
+  charges: 'Ladungen',
+  level: 'St.',
+  defense: 'Schutz',
+  fortified: 'Verschanzt',
+  territoryCapTooltip: 'Siedlungszahl durch die aktuelle Epoche begrenzt. Steige organisch auf.',
+  settlementTiers: {
+    0: 'Lagerplatz',
+    1: 'Dorf',
+    2: 'Stadt',
+    3: 'Metropole',
+  },
+  unitOrders: 'Einheitenbefehle',
+  actMove: 'Bewegen',
+  actAttack: 'Angriff',
+  actImprove: 'Ausbauen',
+  pickMove: 'Ziel wählen. Die Zahlen zeigen die Ankunftsrunden.',
+  pickAttack: 'Wähle ein rot markiertes Ziel.',
+  noPath: 'Dieses Feld ist nicht erreichbar.',
+  unexplored: 'Wähle ein erkundetes Landfeld.',
+  arriving: 'Felder: {0}  /  Reise: {1} Runden',
+  routeBlocked: '{0}: Weg versperrt. Marsch abgebrochen.',
+  routeComplete: '{0}: Ziel erreicht!',
+  marching: 'Unterwegs',
+  stopMarch: 'Marsch stoppen',
+  redirect: 'Neues Ziel',
+  zoomIn: 'Vergrößern',
+  zoomOut: 'Verkleinern',
+  toggleYields: 'Ertragssymbole',
+  workedTile: 'Bewirtschaftet',
+  moveCost: 'Bewegungskosten',
+  impassable: 'Unpassierbar',
+  riverLabel: 'Fluss (+1 Nahrung)',
+  roadTrail: 'Trampelpfad',
+  roadStone: 'Steinstraße',
+  fogTitle: 'Unbekanntes Land',
+  shroudLabel: 'Außer Sicht',
+  wildOwner: 'Wildnis',
+  yourTribe: 'Dein Stamm',
+  ownerLabel: 'Gebiet',
+  turnsToAfford: 'in ~{0}R',
+  actForage: 'Sammeln',
+  actPackCamp: 'Lager abbrechen',
+  actFoundCamp: 'Lager aufschlagen',
+  actFoundCity: 'Siedlung gründen',
+  actFarm: 'Hof',
+  actPasture: 'Weide',
+  actQuarry: 'Steinbruch',
+  actLumber: 'Sägewerk',
+  actTradeRoute: 'Handelsroute',
+  actFortify: 'Verschanzen',
+  actAutoExplore: 'Erkunden',
+  actStopAuto: 'Stopp',
+  actCityStrike: 'Beschuss',
+  actSkip: 'Warten',
+  actHome: 'Heimat',
+  noValidTradeTarget: '2 unverbundene Siedlungen nötig',
+  tooCloseToCity: 'Zu nah an einer Siedlung',
+  cantFoundHere: 'Hier nicht bebaubar',
+  tileDepleted: 'Dieses Land ist erschöpft — warte oder ziehe weiter!',
+  packedCampInfo: 'Nimmt Bevölkerung & Bauten mit zu frischen Gründen',
+  noRivalsMet: 'Noch keine anderen Stämme entdeckt. Erkunde den Nebel.',
+  relation: 'Beziehung',
+  offerPeace: 'Frieden schließen',
+  signTrade: 'Handelspakt',
+  sendGift: 'Geschenk (25)',
+  declareWar: 'Krieg erklären',
+  dipStatus: {
+    unmet: 'Unbekannt',
+    peace: 'Frieden',
+    trade: 'Handel',
+    war: 'Krieg',
+  },
+  dipGreeting: {
+    unmet: 'Wanderer am Horizont...',
+    peace: 'Mögen unsere Feuer friedlich an beiden Ufern brennen.',
+    trade: 'Unsere Karawanen mehren Weisheit und Wohlstand.',
+    war: 'Unsere Speere entscheiden, wessen Name bleibt!',
+  },
+  tradePactBonus: '+2 Wissen & +3 Gold / Runde für beide Seiten',
+  controlsTitle: 'Steuerung',
+  ctrlPan: 'WASD, Pfeile oder Ziehen: Kamera',
+  ctrlZoom: 'Mausrad, zwei Finger oder + / -: Zoom',
+  ctrlNext: 'Rechtsklick: Einheitenmenü, Tab: nächste Einheit',
+  ctrlMove: 'G: Bewegen, R: Angriff, Pfeile und Enter: Zielwahl',
+  ctrlStop: 'Esc: Zielwahl abbrechen, X: Marsch stoppen',
+  ctrlTurn: 'Leertaste: Befehle, Shift+Enter: Runde beenden',
+  ctrlSave: 'Ctrl+S: Speichern, H: Hauptstadt',
+  ctrlYields: 'Y: Ertragssymbole auf der Karte umschalten',
+  ctrlTech: 'T: Epochen, Esc: Menü schließen oder Pause',
+  hints: [
+    'Wähle „Bewegen“ und ein Ziel, auch für mehrere Runden.',
+    'Nutze „Sammeln“ für Nahrung und Wissen. Suche auch nach leuchtenden Relikten.',
+    'Öffne oben das Epochen-Menü (T), sobald genug Wissen für deinen ersten Funken bereitliegt.',
+    'Sinkt der Wildreichtum am Lager, klicke es an und wähle „Lager abbrechen“, um weiterzuziehen!',
+  ],
+  toastAutosaved: 'Automatisch gespeichert',
+  toastNewEra: 'Neue Epoche erreicht: {0}!',
+  toastEureka: 'HEUREKA! {0} (-30% Kosten)',
+  toastSpark: 'Entdeckt: {0}!',
+  toastRelicLore: 'Alte Höhle! +{0} Wissen',
+  toastRelicFood: 'Reiches Tal! +{0} Nahrung',
+  toastRelicGold: 'Bernsteinfund! +{0} Gold',
+  toastFounded: 'Gegründet: {0}!',
+  toastCampPacked: 'Lager abgebrochen — führe dein Volk weiter!',
+  toastBorderPop: '{0} erweitert seine Grenzen',
+  toastGrowth: '{0} wächst auf Bevölkerung {1}!',
+  toastPopCapped: '{0} hat das Epochenlimit ({1}) erreicht!',
+  toastDepletedWarn: 'Gründe um {0} schwinden — erwäge einen Umzug.',
+  toastTradeOpen: 'Handelsroute eröffnet: {0} ↔ {1}!',
+  toastBuilt: '{0}: {1} fertiggestellt!',
+  toastWonderBuilt: 'WELTWUNDER! {0} erbaute: {1}!',
+  toastTrained: '{0}: bereit — {1}',
+  toastRivalMet: 'Stamm getroffen: {0}!',
+  toastMammothTrophy: 'Große Jagd! +{0} Nahrung, +{1} Wissen',
+  toastCityCaptured: '{0} erobert!',
+  toastWarDeclared: 'Krieg mit Stamm {0}!',
+  toastPeaceSigned: 'Frieden mit {0} geschlossen.',
+  toastTradeSigned: 'Handelspakt mit {0}!',
+  toastGiftSent: 'Geschenk an {0} gesandt (+25).',
+  toastRivalEra: '{0} betritt die Epoche: {1}.',
+  toastNotEnoughGold: 'Nicht genug Gold!',
+  toastCityStruck: '{0} trifft Feind für {1}!',
+  floatEureka: 'HEUREKA!',
+  floatRelic: 'RELIKT!',
+  floatPromoted: 'RANG ★',
+  floatCampMoved: 'NEUES LAGER!',
+  floatDepleted: 'Karg',
+  eras: {
+    0: {
+      name: 'Altsteinzeit',
+      tagline: 'Feuer, Jagd und das Wandern mit den Herden',
+      changes: ['1 mobiles Lager (max. Bev. 2)', 'Wilde Gründe erschöpfen sich langsam', 'Sammeln & Jagen wecken erste Funken'],
+    },
+    1: {
+      name: 'Jungsteinzeit',
+      tagline: 'Erste Wurzeln, Saatgut und heilige Steine',
+      changes: ['Dein Lager wächst zu einem festen Dorf', 'Limit steigt auf 2 Dörfer (max. Bev. 5)', 'Handwerker, Pionier, Höfe & Megalithen'],
+    },
+    2: {
+      name: 'Bronzezeit',
+      tagline: 'Wehrhafte Städte, Räder und Karawanen',
+      changes: ['Dörfer blühen zu stolzen Städten auf', 'Limit steigt auf 4 Städte (max. Bev. 8)', 'Straßen, Karawanen, Speerträger & Schützen'],
+    },
+    3: {
+      name: 'Antike',
+      tagline: 'Marmor-Metropolen, Recht und Weltwunder',
+      changes: ['Städte erheben sich zu großen Metropolen', 'Expansion bis zu 8 Städte (max. Bev. 14)', 'Gardisten, Katapulte & 3 Weltwunder'],
+    },
+  },
+  sparks: {
+    fire: { name: 'Beherrschung des Feuers', effect: '+1 Wissen/Runde, +1 Sichtweite am Lager', eureka: 'Sammle oder jage 2-mal' },
+    basketry: { name: 'Korbflechterei', effect: 'Sammeln bringt 2 Nahrung mehr und verbraucht 22 statt 34 Punkte Wildreichtum.', eureka: 'Sammle 4-mal Vorräte' },
+    tracking: { name: 'Spurenlesen', effect: 'Sammler und Jäger sehen 1 Feld weiter.', eureka: 'Bewege Einheiten insgesamt 6 Felder weit' },
+    flint: { name: 'Feuersteinkunst', effect: '+4 Stärke für Jäger & Sammler', eureka: 'Betritt Hügel oder Steinvorkommen' },
+    hideworking: { name: 'Fellverarbeitung', effect: '+1 Bewegungspunkt für Wanderfeuer und Pioniere.', eureka: 'Errichte ein Trockengestell' },
+    grain: { name: 'Wildkorn-Saat', effect: '+1 Nahrung im Zentrum • öffnet Jungsteinzeit', eureka: 'Sammle an einem Fluss oder auf Wiesen' },
+    pottery: { name: 'Töpferei', effect: 'Schaltet Kornspeicher frei (+3 Nahrung, +1 Bev.)', eureka: 'Errichte deinen ersten Hof' },
+    irrigation: { name: 'Bewässerung', effect: 'Jeder Bauernhof liefert 2 Nahrung mehr.', eureka: 'Errichte 2 Bauernhöfe' },
+    husbandry: { name: 'Viehzucht', effect: '+1 Produktion und +2 Gold je Weide.', eureka: 'Besitze eine Weide auf deinem Gebiet' },
+    megaliths: { name: 'Megalithkult', effect: 'Schaltet Steinkreis frei (+3 Wissen)', eureka: 'Erreiche Bev. 3 oder finde ein Relikt' },
+    carpentry: { name: 'Zimmerei', effect: 'Handwerker erhalten 1 weitere Ladung, Sägewerke +1 Produktion.', eureka: 'Besitze ein Sägewerk auf deinem Gebiet' },
+    bronze_work: { name: 'Bronzeguss', effect: '+1 Prod. auf Hügeln • öffnet Bronzezeit', eureka: 'Errichte einen Steinbruch' },
+    wheel: { name: 'Rad & Wege', effect: '+2 Gold pro Route, +1 Zug für Karawanen', eureka: 'Bewege Einheiten 18 Felder weit' },
+    sailing: { name: 'Küstenschifffahrt', effect: '+2 Nahrung und +2 Gold je Küstenfeld.', eureka: 'Besitze 2 Küstenfelder' },
+    calendar: { name: 'Sonnenkalender', effect: '+1 Produktion je Bauernhof und +2 Nahrung je Kornspeicher.', eureka: 'Erreiche 5 Einwohner in einer Siedlung' },
+    writing: { name: 'Keilschrift', effect: 'Schaltet Tafelhaus frei (+4 Wissen)', eureka: 'Triff einen Stamm oder baue Steinkreis' },
+    weights: { name: 'Maße und Gewichte', effect: '+2 Produktion und +1 Wissen je Siedlung mit Handelsroute.', eureka: 'Eröffne eine Route mit einer Karawane' },
+    masonry: { name: 'Recht & Mauerbau', effect: '+30 Siedlungs-LP • öffnet Antike', eureka: 'Besitze 2 Siedlungen oder 1 Handelsroute' },
+    iron_craft: { name: 'Eisenschmiede', effect: '+5 Stärke für alle Kampfeinheiten', eureka: 'Gewinne 3 Gefechte' },
+    coinage: { name: 'Münzprägung', effect: 'Einheiten und Gebäude kosten beim Kauf 20% weniger Gold.', eureka: 'Spare 150 Gold an' },
+    watermill: { name: 'Wassermühlen', effect: '+4 Produktion in Städten am Fluss oder mit Aquädukt.', eureka: 'Errichte ein Aquädukt' },
+    architecture: { name: 'Architektur', effect: 'Schaltet Katapult frei, +15% Wunderbau', eureka: 'Erreiche Bevölkerung 6 in einer Stadt' },
+    theatre: { name: 'Theater', effect: '+35 Punkte je Stadt und +3 Kultur pro Runde für die Ausweitung ihrer Grenzen.', eureka: 'Errichte eine Akademie' },
+    philosophy: { name: 'Goldene Philosophie', effect: '+150 Pkt • mit 3 verbundenen Städten: Sieg!', eureka: 'Vollende ein Wunder oder 8 Entdeckungen' },
+  },
+  units: {
+    forager: { name: 'Sammler', role: 'Erkundung & wilde Nahrung sammeln' },
+    hunter: { name: 'Jäger', role: 'Wildjagd & früher Schutz' },
+    migrant: { name: 'Wanderfeuer', role: 'Schlägt das Lager neu auf' },
+    artisan: { name: 'Handwerker', role: 'Baut Höfe, Weiden, Sägewerke & Brüche' },
+    pioneer: { name: 'Pionier', role: 'Gründet eine neue feste Siedlung' },
+    spearman: { name: 'Speerkämpfer', role: 'Robuste Bronze-Infanterie' },
+    archer: { name: 'Bogenschützen', role: 'Fernangriff über 2 Felder' },
+    caravan: { name: 'Karawane', role: 'Knüpft Straßen & Handelsrouten' },
+    legionary: { name: 'Gardisten', role: 'Schwere Elite-Infanterie der Antike' },
+    catapult: { name: 'Katapult', role: 'Belagerungswaffe mit hoher Reichweite' },
+    wolf: { name: 'Wolfsrudel', role: 'Wilde Raubtiere' },
+    wild_mammoth: { name: 'Wildes Mammut', role: 'Mächtige Beute — reiche Trophäe!' },
+    raider: { name: 'Plünderer', role: 'Feindliche Grenzräuber' },
+  },
+  buildings: {
+    totem: { name: 'Feuertotem', desc: '+2 Wissen pro Runde' },
+    drying_rack: { name: 'Trockengestell', desc: '+2 Nahrung, +1 Produktion' },
+    granary: { name: 'Kornspeicher', desc: '+3 Nahrung, +1 Bev.-Limit' },
+    megalith: { name: 'Steinkreis', desc: '+3 Wissen, schnellere Grenzen' },
+    palisade: { name: 'Palisade', desc: '+35 LP & Stadtbeschuss' },
+    foundry: { name: 'Bronzegießerei', desc: '+4 Produktion pro Runde' },
+    agora: { name: 'Marktplatz', desc: '+5 Gold, +1 Nahrung' },
+    tablet_house: { name: 'Tafelhaus', desc: '+4 Wissen pro Runde' },
+    ramparts: { name: 'Schutzwälle', desc: '+60 LP, +1 Prod., Beschuss' },
+    aqueduct: { name: 'Aquädukt', desc: '+5 Nahrung, +2 Prod., +3 Bev.-Limit' },
+    academy: { name: 'Akademie', desc: '+6 Wissen, +2 Gold' },
+    wonder_library: { name: 'Große Bibliothek', desc: 'Wunder: +10 Wissen, +4 Gold, +220 Pkt' },
+    wonder_citadel: { name: 'Sonnenzitadelle', desc: 'Wunder: +10 Prod., +80 LP, +220 Pkt' },
+    wonder_forum: { name: 'Großes Forum', desc: 'Wunder: +14 Gold, +6 Nahrung, +220 Pkt' },
+  },
+  terrains: {
+    water: 'Tiefsee',
+    coast: 'Küste',
+    plains: 'Wiesen',
+    forest: 'Urwald',
+    hills: 'Hügel',
+    mountain: 'Gebirge',
+  },
+  resources: {
+    mammoth: 'Mammutherde',
+    berries: 'Waldbeeren',
+    wheat: 'Wildkorn',
+    stone: 'Feuerstein',
+    copper: 'Kupfererz',
+    relic: 'Uraltes Relikt',
+    cattle: 'Rinderherde',
+  },
+  improvements: {
+    farm: 'Bauernhof',
+    pasture: 'Weide',
+    quarry: 'Steinbruch',
+    lumber: 'Sägewerk',
+    camp_hearth: 'Lagerfeuer',
+  },
+  tribes: {
+    solarii: { name: 'Solarii', bonus: '+1 Wissen/Runde & schnelle Entdeckung' },
+    sylvanii: { name: 'Sylvanii', bonus: '+1 Nahrung im Lager & +1 Zug Sammler' },
+    ferran: { name: 'Ferran', bonus: '+1 Prod. je Siedlung & +3 Kampfstärke' },
+  },
+  mapSizes: {
+    compact: { name: 'Archipel', desc: '14×10 • flottes Duell' },
+    standard: { name: 'Kontinent', desc: '17×12 • empfohlene Balance' },
+    expansive: { name: 'Großes Land', desc: '21×14 • weite Expansion' },
+  },
+  difficulties: {
+    peaceful: { name: 'Friedlich', desc: 'Milde Natur, mehr Startwissen' },
+    balanced: { name: 'Häuptling', desc: 'Ausgewogene Rivalen' },
+    fierce: { name: 'Eroberer', desc: 'Ehrgeizige, starke Stämme' },
+  },
+  victories: {
+    crown: 'Krone des Erbes',
+    wonder: 'Wunder-Triumph',
+    ascendant: 'Goldenes Zeitalter',
+    conquest: 'Eroberungssieg',
+    defeat: 'Niederlage',
+  },
+};
+
+const EN: LocaleDict = {
+  title: 'AETERNIS',
+  subtitle: 'Chronicles of Eras',
+  continueGame: 'Continue',
+  newGame: 'New Game',
+  loadGame: 'Load Game',
+  saveGame: 'Save Game',
+  saveLoad: 'Chronicle Saves',
+  highScores: 'High Scores',
+  resume: 'Resume',
+  restart: 'Play Again',
+  mainMenu: 'Main Menu',
+  close: 'Close',
+  cancel: 'Cancel',
+  back: 'Back',
+  startJourney: 'Begin the Age',
+  pauseTitle: 'Paused',
+  endlessContinue: 'Continue Endless',
+  turn: 'Turn',
+  turnShort: 'T',
+  score: 'Score',
+  eraLabel: 'Era',
+  erasAndSparks: 'Eras & Sparks',
+  diplomacy: 'Diplomacy',
+  nextTurn: 'Next Turn',
+  nextUnit: 'Next Unit',
+  cityOrder: 'Order',
+  endTurnHint: 'End turn',
+  mute: 'Mute audio',
+  unmute: 'Unmute audio',
+  chooseTribe: 'Choose Tribe',
+  mapSize: 'World Size',
+  difficulty: 'Difficulty',
+  autosave: 'Autosave',
+  emptySlot: 'Empty chronicle slot',
+  slotLabel: 'Chronicle',
+  saveHere: 'Save',
+  overwrite: 'Overwrite',
+  load: 'Load',
+  delete: 'Delete',
+  savedOk: 'Chronicle saved!',
+  loadedOk: 'Chronicle loaded!',
+  saveNamePlaceholder: 'Save name...',
+  noHighScores: 'No completed chronicles yet. Guide your people across the ages!',
+  rank: '#',
+  tribe: 'Tribe',
+  outcome: 'Outcome',
+  date: 'Date',
+  victoryTitle: 'Eternal Glory!',
+  defeatTitle: 'Twilight of the Tribe',
+  winnerWas: 'Victor',
+  scoreBreakdown: 'Legacy Breakdown',
+  sbSettlements: 'Settlements & Pop',
+  sbEra: 'Era & Discoveries',
+  sbTerritory: 'Lands & Improvements',
+  sbTrade: 'Trade & Gold',
+  sbWonders: 'Wonders & Triumphs',
+  sbTotal: 'Total Score',
+  organicRules: 'Era Laws',
+  maxSettlements: 'Settlement cap',
+  maxPop: 'Max population',
+  campMobile: 'Mobile Hearth Camp',
+  campFixed: 'Permanent settlements',
+  roadsUnlocked: 'Roads & caravans',
+  roadsLocked: 'No road network yet',
+  depletionActive: 'Wild foraging depletes',
+  depletionNone: 'Sustainable farming',
+  advanceEra: 'Ascend to Next Era',
+  ascendReady: 'New Era!',
+  ascendLocked: 'To advance: {0} and any other technology from this era.',
+  oneMoreDiscovery: 'Discover one more technology from the current era.',
+  unlocked: 'Discovered',
+  igniteSpark: 'Discover',
+  needLore: 'Need Lore',
+  eurekaDone: 'Eureka! -30% cost',
+  eurekaLabel: 'Eureka',
+  catalystBadge: 'Catalyst',
+  currentEra: 'Current',
+  eraReached: 'A new era dawns!',
+  continueBtn: 'Continue Journey',
+  technologies: 'Technologies',
+  techTree: 'Technology Tree',
+  techTreeHint: 'Research grows left to right. Discover a technology to open the branches that depend on it. Eras cannot be skipped — iron needs bronze, and writing needs earlier stone lore.',
+  selectTech: 'Select a technology to see its details.',
+  prerequisites: 'Requires first',
+  noPrerequisites: 'Starting technology',
+  missingPrerequisites: 'Missing earlier discoveries',
+  buildingCodex: 'Building Codex',
+  tutorial: 'Tutorial',
+  tutorialTitle: 'How to play AETERNIS',
+  tutorialNext: 'Next',
+  tutorialBack: 'Back',
+  tutorialStart: 'Start the game',
+  browseEra: 'Explore era',
+  unitsTab: 'Units',
+  buildingsTab: 'Buildings',
+  wondersBadge: 'Wonder',
+  producing: 'Building',
+  chooseProduction: 'Choose project',
+  idle: 'Idle',
+  buyWithGold: 'Buy',
+  built: 'Built',
+  requiresSpark: 'Requires',
+  requiresEra: 'From era',
+  capReached: 'Era cap',
+  wonderClaimed: 'Claimed',
+  yields: 'Yields',
+  food: 'Food',
+  prod: 'Production',
+  lore: 'Lore',
+  gold: 'Amber / Gold',
+  richness: 'Wild richness',
+  hp: 'Health',
+  moves: 'Moves',
+  strength: 'Strength',
+  ranged: 'Ranged',
+  charges: 'Charges',
+  level: 'Lv.',
+  defense: 'Defense',
+  fortified: 'Fortified',
+  territoryCapTooltip: 'Settlement count is limited by your current Era. Advance to grow organically.',
+  settlementTiers: {
+    0: 'Hearth Camp',
+    1: 'Village',
+    2: 'Town',
+    3: 'Metropolis',
+  },
+  unitOrders: 'Unit orders',
+  actMove: 'Move',
+  actAttack: 'Attack',
+  actImprove: 'Improve',
+  pickMove: 'Choose a destination. Numbers show arrival turns.',
+  pickAttack: 'Choose a target marked in red.',
+  noPath: 'This tile is unreachable.',
+  unexplored: 'Choose an explored land tile.',
+  arriving: 'Tiles: {0}  /  Travel: {1} turns',
+  routeBlocked: '{0}: path blocked. March stopped.',
+  routeComplete: '{0}: destination reached!',
+  marching: 'Marching',
+  stopMarch: 'Stop march',
+  redirect: 'Retarget',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  toggleYields: 'Yield icons',
+  workedTile: 'Worked tile',
+  moveCost: 'Move cost',
+  impassable: 'Impassable',
+  riverLabel: 'River (+1 Food)',
+  roadTrail: 'Dirt trail',
+  roadStone: 'Stone road',
+  fogTitle: 'Uncharted Lands',
+  shroudLabel: 'Out of sight',
+  wildOwner: 'The Wilds',
+  yourTribe: 'Your tribe',
+  ownerLabel: 'Territory',
+  turnsToAfford: 'in ~{0}T',
+  actForage: 'Forage',
+  actPackCamp: 'Pack Camp',
+  actFoundCamp: 'Pitch Camp',
+  actFoundCity: 'Found Village',
+  actFarm: 'Farm',
+  actPasture: 'Pasture',
+  actQuarry: 'Quarry',
+  actLumber: 'Lumber Mill',
+  actTradeRoute: 'Open Route',
+  actFortify: 'Fortify',
+  actAutoExplore: 'Explore',
+  actStopAuto: 'Stop',
+  actCityStrike: 'Volley',
+  actSkip: 'Wait',
+  actHome: 'Capital',
+  noValidTradeTarget: 'Need 2 unconnected settlements',
+  tooCloseToCity: 'Too close to another settlement',
+  cantFoundHere: 'Cannot settle here',
+  tileDepleted: 'This land is stripped bare — rest or migrate!',
+  packedCampInfo: 'Carries camp pop & buildings to greener grounds',
+  noRivalsMet: 'No other tribes encountered yet. Explore beyond the clouds.',
+  relation: 'Relation',
+  offerPeace: 'Make Peace',
+  signTrade: 'Trade Pact',
+  sendGift: 'Send Gift (25)',
+  declareWar: 'Declare War',
+  dipStatus: {
+    unmet: 'Unmet',
+    peace: 'Peace',
+    trade: 'Trade',
+    war: 'War',
+  },
+  dipGreeting: {
+    unmet: 'Wanderers on the horizon...',
+    peace: 'May our hearth fires burn warmly on both riverbanks.',
+    trade: 'Our caravans multiply wisdom and plenty for us both.',
+    war: 'Our spears will decide who endures in chronicle!',
+  },
+  tradePactBonus: '+2 Lore & +3 Gold / turn for both tribes',
+  controlsTitle: 'Controls',
+  ctrlPan: 'WASD, arrows or drag: pan camera',
+  ctrlZoom: 'Wheel, pinch or + / -: zoom',
+  ctrlNext: 'Right-click: unit menu, Tab: next ready unit',
+  ctrlMove: 'G: move, R: attack, arrows and Enter: select target',
+  ctrlStop: 'Esc: cancel targeting, X: stop march',
+  ctrlTurn: 'Space: orders, Shift+Enter: end turn',
+  ctrlSave: 'Ctrl+S: saves, H: capital',
+  ctrlYields: 'Y: toggle yield icons on the map',
+  ctrlTech: 'T: eras, Esc: close menu or pause',
+  hints: [
+    'Select “Move” and a destination. Long marches take several turns.',
+    'Use “Forage” to collect food and lore. Look for glowing relics, too.',
+    'Open the Eras panel at the top (T) once you earn enough Lore for your first spark.',
+    'When richness near your camp fades, select the camp and “Pack Camp” to migrate to fresh rivers!',
+  ],
+  toastAutosaved: 'Game autosaved',
+  toastNewEra: 'Entered a new era: {0}!',
+  toastEureka: 'EUREKA! {0} (-30% cost)',
+  toastSpark: 'Discovered: {0}!',
+  toastRelicLore: 'Painted cave found! +{0} Lore',
+  toastRelicFood: 'Lush valley found! +{0} Food',
+  toastRelicGold: 'Amber cache found! +{0} Gold',
+  toastFounded: 'Founded: {0}!',
+  toastCampPacked: 'Camp packed — lead your band to greener lands!',
+  toastBorderPop: '{0} expands its borders',
+  toastGrowth: '{0} grows to population {1}!',
+  toastPopCapped: '{0} hit the era pop cap ({1}). Advance to grow!',
+  toastDepletedWarn: 'Foraging near {0} is waning — consider migrating.',
+  toastTradeOpen: 'Trade route opened: {0} ↔ {1}!',
+  toastBuilt: '{0}: completed {1}!',
+  toastWonderBuilt: 'WORLD WONDER! {0} raised {1}!',
+  toastTrained: '{0}: {1} ready',
+  toastRivalMet: 'Encountered tribe: {0}!',
+  toastMammothTrophy: 'Grand hunt! +{0} Food, +{1} Lore',
+  toastCityCaptured: 'Captured {0}!',
+  toastWarDeclared: 'War declared with {0}!',
+  toastPeaceSigned: 'Peace treaty signed with {0}.',
+  toastTradeSigned: 'Trade pact signed with {0}!',
+  toastGiftSent: 'Sent gift to {0} (+25 relation).',
+  toastRivalEra: '{0} advances into the {1}.',
+  toastNotEnoughGold: 'Not enough gold!',
+  toastCityStruck: '{0} volleys enemy for {1}!',
+  floatEureka: 'EUREKA!',
+  floatRelic: 'RELIC!',
+  floatPromoted: 'RANK ★',
+  floatCampMoved: 'NEW CAMP!',
+  floatDepleted: 'Barren',
+  eras: {
+    0: {
+      name: 'Paleolithic',
+      tagline: 'Fire, hunting, and roaming with the herds',
+      changes: ['1 mobile Hearth Camp (max pop 2)', 'Wild foraging slowly depletes near camp', 'Foraging & hunting ignite early sparks'],
+    },
+    1: {
+      name: 'Neolithic',
+      tagline: 'First roots, wild grain, and standing stones',
+      changes: ['Camp blossoms into a permanent Village', 'Cap rises to 2 villages (max pop 5)', 'Unlocks Artisan, Pioneer, Farms & Megaliths'],
+    },
+    2: {
+      name: 'Bronze Age',
+      tagline: 'Walled towns, wheels, and trade caravans',
+      changes: ['Villages grow into fortified Towns', 'Cap rises to 4 towns (max pop 8)', 'Unlocks roads, Caravans, Spearmen & Archers'],
+    },
+    3: {
+      name: 'Classical Age',
+      tagline: 'Marble metropolises, law, and world wonders',
+      changes: ['Towns rise into radiant Metropolises', 'Expand up to 8 cities (max pop 14)', 'Unlocks Legionaries, Catapults & 3 Wonders'],
+    },
+  },
+  sparks: {
+    fire: { name: 'Control of Fire', effect: '+1 Lore/turn, +1 camp vision range', eureka: 'Forage or hunt 2 times' },
+    basketry: { name: 'Basketry', effect: 'Foraging gives 2 extra Food and uses 22 richness instead of 34.', eureka: 'Forage 4 times' },
+    tracking: { name: 'Tracking', effect: 'Foragers and Hunters see 1 hex farther.', eureka: 'Travel 6 hexes across all units' },
+    flint: { name: 'Flint Knapping', effect: '+4 strength for Hunters & Foragers', eureka: 'Step onto hills or stone outcrop' },
+    hideworking: { name: 'Hideworking', effect: '+1 move for Migrating Hearths and Pioneers.', eureka: 'Build a Drying Rack' },
+    grain: { name: 'Wild Grain Sowing', effect: '+1 Food in camp center • opens Neolithic', eureka: 'Forage beside a river or plains' },
+    pottery: { name: 'Pottery', effect: 'Unlocks Granary (+3 Food, +1 pop cap)', eureka: 'Build your first Farm' },
+    irrigation: { name: 'Irrigation', effect: 'Each Farm yields 2 extra Food.', eureka: 'Build 2 Farms' },
+    husbandry: { name: 'Animal Husbandry', effect: '+1 Production and +2 Gold per Pasture.', eureka: 'Have a Pasture in your territory' },
+    megaliths: { name: 'Megalithic Lore', effect: 'Unlocks Megalith Circle (+3 Lore)', eureka: 'Reach pop 3 or claim a Relic' },
+    carpentry: { name: 'Carpentry', effect: 'Artisans gain 1 charge and Lumber Mills gain 1 Production.', eureka: 'Have a Lumber Mill in your territory' },
+    bronze_work: { name: 'Bronze Smelting', effect: '+1 Prod on hills • opens Bronze Age', eureka: 'Build a Quarry' },
+    wheel: { name: 'Wheel & Roads', effect: '+2 Gold per route, +1 Caravan move', eureka: 'Travel 18 hexes total' },
+    sailing: { name: 'Coastal Sailing', effect: '+2 Food and +2 Gold per coastal hex.', eureka: 'Control 2 coastal hexes' },
+    calendar: { name: 'Solar Calendar', effect: '+1 Production per Farm and +2 Food per Granary.', eureka: 'Reach 5 people in one settlement' },
+    writing: { name: 'Cuneiform Writing', effect: 'Unlocks Tablet House (+4 Lore)', eureka: 'Meet a tribe or build a Megalith' },
+    weights: { name: 'Weights and Measures', effect: '+2 Production and +1 Lore per settlement connected to a trade route.', eureka: 'Open a trade route with a Caravan' },
+    masonry: { name: 'Civic Law & Masonry', effect: '+30 settlement HP • opens Classical Age', eureka: 'Hold 2 settlements or open 1 route' },
+    iron_craft: { name: 'Iron Forging', effect: '+5 strength for all combat units', eureka: 'Win 3 battles' },
+    coinage: { name: 'Coinage', effect: 'Buying units and buildings costs 20% less Gold.', eureka: 'Save up 150 Gold' },
+    watermill: { name: 'Watermills', effect: '+4 Production in cities beside a river or with an Aqueduct.', eureka: 'Build an Aqueduct' },
+    architecture: { name: 'Architecture', effect: 'Unlocks Catapult, +15% Wonder speed', eureka: 'Reach pop 6 in a city' },
+    theatre: { name: 'Theatre', effect: '+35 points per city and +3 Culture per turn towards expanding its borders.', eureka: 'Build an Academy' },
+    philosophy: { name: 'Golden Philosophy', effect: '+150 pts • with 3 linked cities: Triumph!', eureka: 'Complete a Wonder or 8 sparks' },
+  },
+  units: {
+    forager: { name: 'Foragers', role: 'Scouts & wild food harvesters' },
+    hunter: { name: 'Hunter', role: 'Big-game hunting & early defense' },
+    migrant: { name: 'Migrating Hearth', role: 'Re-pitches packed camp on new land' },
+    artisan: { name: 'Artisan', role: 'Builds farms, pastures, mills & quarries' },
+    pioneer: { name: 'Pioneer', role: 'Founds a new permanent settlement' },
+    spearman: { name: 'Spearman', role: 'Sturdy bronze frontline infantry' },
+    archer: { name: 'Archer', role: 'Ranged volley up to 2 hexes' },
+    caravan: { name: 'Caravan', role: 'Paves roads & permanent trade routes' },
+    legionary: { name: 'Legionary', role: 'Elite Classical heavy infantry' },
+    catapult: { name: 'Catapult', role: 'Heavy ranged siege engine' },
+    wolf: { name: 'Wolf Pack', role: 'Roaming wild predators' },
+    wild_mammoth: { name: 'Wild Mammoth', role: 'Mighty beast — rich trophy!' },
+    raider: { name: 'Raiders', role: 'Hostile border marauders' },
+  },
+  buildings: {
+    totem: { name: 'Hearth Totem', desc: '+2 Lore per turn' },
+    drying_rack: { name: 'Drying Rack', desc: '+2 Food, +1 Production' },
+    granary: { name: 'Granary', desc: '+3 Food, +1 pop cap' },
+    megalith: { name: 'Megalith Circle', desc: '+3 Lore, faster border growth' },
+    palisade: { name: 'Palisade', desc: '+35 HP & city volley attack' },
+    foundry: { name: 'Bronze Foundry', desc: '+4 Production per turn' },
+    agora: { name: 'Market Agora', desc: '+5 Gold, +1 Food' },
+    tablet_house: { name: 'Tablet House', desc: '+4 Lore per turn' },
+    ramparts: { name: 'Stone Ramparts', desc: '+60 HP, +1 Prod, city volley' },
+    aqueduct: { name: 'Aqueduct', desc: '+5 Food, +2 Prod, +3 pop cap' },
+    academy: { name: 'Academy', desc: '+6 Lore, +2 Gold' },
+    wonder_library: { name: 'Great Library', desc: 'Wonder: +10 Lore, +4 Gold, +220 pts' },
+    wonder_citadel: { name: 'Sun Citadel', desc: 'Wonder: +10 Prod, +80 HP, +220 pts' },
+    wonder_forum: { name: 'Grand Forum', desc: 'Wonder: +14 Gold, +6 Food, +220 pts' },
+  },
+  terrains: {
+    water: 'Deep Sea',
+    coast: 'Coastline',
+    plains: 'Meadows',
+    forest: 'Forest',
+    hills: 'Hills',
+    mountain: 'Mountains',
+  },
+  resources: {
+    mammoth: 'Mammoth Herd',
+    berries: 'Wild Berries',
+    wheat: 'Wild Grain',
+    stone: 'Flint & Stone',
+    copper: 'Copper Ore',
+    relic: 'Ancient Relic',
+    cattle: 'Cattle Herd',
+  },
+  improvements: {
+    farm: 'Farm',
+    pasture: 'Pasture',
+    quarry: 'Quarry',
+    lumber: 'Lumber Mill',
+    camp_hearth: 'Hearth',
+  },
+  tribes: {
+    solarii: { name: 'Solarii', bonus: '+1 Lore/turn & swift sparks' },
+    sylvanii: { name: 'Sylvanii', bonus: '+1 capital Food & +1 Forager move' },
+    ferran: { name: 'Ferran', bonus: '+1 Prod per settlement & +3 strength' },
+  },
+  mapSizes: {
+    compact: { name: 'Archipelago', desc: '14×10 • brisk skirmish' },
+    standard: { name: 'Continent', desc: '17×12 • recommended balance' },
+    expansive: { name: 'Great Lands', desc: '21×14 • wide frontier' },
+  },
+  difficulties: {
+    peaceful: { name: 'Peaceful', desc: 'Gentle wilds, bonus start lore' },
+    balanced: { name: 'Chieftain', desc: 'Balanced rival tribes' },
+    fierce: { name: 'Warlord', desc: 'Ambitious, fierce rivals' },
+  },
+  victories: {
+    crown: 'Legacy Crown',
+    wonder: 'Wonder Triumph',
+    ascendant: 'Golden Age',
+    conquest: 'Conquest Triumph',
+    defeat: 'Fallen',
+  },
+};
+
+export const LOCALES: Record<Language, LocaleDict> = {
+  pl: PL,
+  de: DE,
+  en: EN,
+};
+
+export function fmt(template: string, ...args: (string | number)[]): string {
+  return template.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ''));
+}
+
+export function formatEraYear(era: EraId, turn: number, lang: Language): string {
+  const def = ERAS[era];
+  const progress = Math.max(
+    0,
+    Math.min(1, (turn - def.turnSpanStart) / Math.max(1, def.turnSpanEnd - def.turnSpanStart))
+  );
+  let year = Math.round(def.startYear + (def.endYear - def.startYear) * progress);
+  if (turn > 100) {
+    year = 450 + (turn - 100) * 15;
+  }
+  const abs = Math.abs(year);
+  const rounded = abs >= 3000 ? Math.round(abs / 100) * 100 : abs >= 500 ? Math.round(abs / 25) * 25 : abs;
+  const formatted =
+    lang === 'pl'
+      ? rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+      : lang === 'de'
+      ? rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+      : rounded.toLocaleString('en-US');
+
+  if (year < 0) {
+    return lang === 'pl' ? `${formatted} p.n.e.` : lang === 'de' ? `${formatted} v. Chr.` : `${formatted} BCE`;
+  }
+  return lang === 'pl' ? `${formatted} n.e.` : lang === 'de' ? `${formatted} n. Chr.` : `${formatted} CE`;
+}
+
+export function formatDateTime(ts: number, lang: Language): string {
+  const locale = lang === 'pl' ? 'pl-PL' : lang === 'de' ? 'de-DE' : 'en-GB';
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '';
+  }
+}

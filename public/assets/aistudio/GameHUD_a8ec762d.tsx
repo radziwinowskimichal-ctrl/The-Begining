@@ -1,0 +1,416 @@
+import {
+  ArrowRight, Handshake, Home, Hourglass, Minus, Pause, Plus, Save, Sparkles,
+  Sprout, Tent, Volume2, VolumeX, X,
+} from 'lucide-react';
+import type { FactionId, GameState, Language, ToastNotice } from '../game/types';
+import { SPARKS } from '../game/data';
+import {
+  canAdvanceEra, canUnlockSpark, computeScore, getFactionIncome, getMaxSettlements, getNextAttentionTarget,
+  getSettlementCount, getTileYields,
+} from '../game/engine';
+import type { OrderView } from '../game/hex';
+import { formatEraYear, LOCALES } from '../game/i18n';
+import { FLAVOR } from '../game/flavor';
+import { eraArt } from '../game/art';
+import { FoodIcon, GoldIcon, LoreIcon, ProdIcon, ScoreIcon } from './Icons';
+import { Miniature } from './Miniature';
+import { UnitMenu, type UnitAction } from './UnitMenu';
+import { SettlementMenu, type ProjectHandler } from './SettlementMenu';
+import { pickTileQuip, wrapQuote } from './HoverTooltip';
+
+interface GameHUDProps {
+  state: GameState;
+  lang: Language;
+  muted: boolean;
+  toasts: ToastNotice[];
+  onOpenTech: () => void;
+  onOpenDiplomacy: () => void;
+  onOpenSave: () => void;
+  onOpenPause: () => void;
+  onToggleMute: () => void;
+  onFocusHome: () => void;
+  onDismissTutorial: () => void;
+  onSelectUnitOnTile: (unitId: string) => void;
+  onSelectCityOnTile: (cityId: string) => void;
+  onClearSelection: () => void;
+  orders: OrderView | null;
+  unitPopup: { x: number; y: number } | null;
+  onUnitAction: (action: UnitAction) => void;
+  onPackCamp: (cityId: string) => void;
+  onCityStrike: (cityId: string) => void;
+  onSetProduction: ProjectHandler;
+  onBuyWithGold: ProjectHandler;
+  onPrimaryTurnButton: () => void;
+  onForceEndTurn: () => void;
+  showYields: boolean;
+  onToggleYields: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+}
+
+export function GameHUD(props: GameHUDProps) {
+  const { state, lang, muted, toasts, showYields } = props;
+  const L = LOCALES[lang];
+  const F = FLAVOR[lang];
+  const player = state.factions.player;
+  const income = getFactionIncome(state, 'player');
+  const score = computeScore(state, 'player').total;
+  const cityCount = getSettlementCount(state, 'player');
+  const cityCap = getMaxSettlements(state, 'player');
+  const yearLabel = formatEraYear(player.era, state.turn, lang);
+
+  const readyAscend = canAdvanceEra(player);
+  const canBuyAnySpark = SPARKS.some((s) => canUnlockSpark(player, s.id));
+  const eraSparks = SPARKS.filter((s) => s.era === player.era);
+  const eraProgress = `${eraSparks.filter((s) => player.sparks.includes(s.id)).length}/${eraSparks.length}`;
+  const metRivals = (['rival_1', 'rival_2'] as FactionId[]).filter(
+    (rid) => !state.factions[rid].eliminated && state.factions[rid].diplomacy !== 'unmet'
+  );
+  const atWarWithAny = metRivals.some((rid) => state.factions[rid].diplomacy === 'war');
+
+  const selectedUnit = state.selectedUnitId
+    ? state.units.find((u) => u.id === state.selectedUnitId) ?? null
+    : null;
+  const selectedCity = state.selectedSettlementId
+    ? state.settlements.find((s) => s.id === state.selectedSettlementId) ?? null
+    : null;
+  const selectedTile = state.selectedHexKey ? state.tiles[state.selectedHexKey] ?? null : null;
+
+  const attention = getNextAttentionTarget(state);
+
+  return (
+    <div className="game-hud fixed inset-0 z-10 pointer-events-none flex flex-col justify-between">
+      <div className="hud-header flex flex-wrap items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={props.onOpenTech}
+          className={`pointer-events-auto cel-btn era-trigger rounded-2xl text-left ${
+            readyAscend ? 'cel-btn-gold animate-glow-pulse' : canBuyAnySpark ? 'ring-2 ring-[#5fb8f5]' : ''
+          }`}
+          aria-label={`${L.erasAndSparks}: ${L.eras[player.era].name}, ${eraProgress}`}
+          data-tip-title={`${L.eras[player.era].name} (${yearLabel})`}
+          data-tip-body={`${L.eras[player.era].tagline} / ${L.technologies}: ${eraProgress}`}
+          data-tip-flavor={F.hud.era}
+        >
+          <Miniature art={eraArt[player.era]} className="size-9 sm:size-11" />
+          <div className="leading-tight pr-0.5">
+            <div className="font-display font-bold text-base sm:text-lg flex items-center gap-1.5">
+              <span>{L.eras[player.era].name}</span>
+              {(readyAscend || canBuyAnySpark) && <Sparkles className="w-3.5 h-3.5 text-[#b56608]" />}
+            </div>
+            <div className="flex items-center gap-2 text-[11px] font-extrabold text-[#5c4532]">
+              <span>{yearLabel}</span>
+              <span className="inline-flex items-center gap-0.5 text-[#245b84]">
+                <LoreIcon className="size-3.5" />{eraProgress}
+              </span>
+            </div>
+          </div>
+        </button>
+
+        {/* Center: Compact resource income & organic settlement cap strip */}
+        <div className="hud-income pointer-events-auto cel-panel-sm rounded-2xl px-3 py-2 flex items-center gap-2.5 sm:gap-3.5 text-[13px] font-black order-3 lg:order-2">
+          <span
+            className="inline-flex items-center gap-1 cursor-help"
+            data-tip-title={`${L.food}: +${income.food}`}
+            data-tip-flavor={F.hud.food}
+          >
+            <FoodIcon className="w-4 h-4" />
+            <span className="text-[#276b33]">+{income.food}</span>
+          </span>
+          <span
+            className="inline-flex items-center gap-1 cursor-help"
+            data-tip-title={`${L.prod}: +${income.prod}`}
+            data-tip-flavor={F.hud.prod}
+          >
+            <ProdIcon className="w-4 h-4" />
+            <span className="text-[#965214]">+{income.prod}</span>
+          </span>
+          <button
+            type="button"
+            onClick={props.onOpenTech}
+            className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+            data-tip-title={`${L.lore}: ${Math.floor(player.lore)} (+${income.lore})`}
+            data-tip-flavor={F.hud.lore}
+          >
+            <LoreIcon className="w-4 h-4" />
+            <span>{Math.floor(player.lore)}</span>
+            <span className="text-[#24639c] text-[10.5px]">+{income.lore}</span>
+          </button>
+          <span
+            className="inline-flex items-center gap-1 cursor-help"
+            data-tip-title={`${L.gold}: ${Math.floor(player.gold)}${income.gold > 0 ? ` (+${income.gold})` : ''}`}
+            data-tip-flavor={F.hud.gold}
+          >
+            <GoldIcon className="w-4 h-4" />
+            <span>{Math.floor(player.gold)}</span>
+            {income.gold > 0 && <span className="text-[#9e6b09] text-[10.5px]">+{income.gold}</span>}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 pl-2 border-l-2 border-[#cfb78d] cursor-help ${
+              cityCount >= cityCap ? 'text-[#9e5314]' : 'text-[#2a1e17]'
+            }`}
+            data-tip-title={`${L.maxSettlements}: ${cityCount}/${cityCap}`}
+            data-tip-body={L.territoryCapTooltip}
+            data-tip-flavor={F.hud.cap}
+          >
+            <Tent className="w-3.5 h-3.5" />
+            <span>
+              {cityCount}/{cityCap}
+            </span>
+          </span>
+        </div>
+
+        {/* Right: Score, Turn & sleek icon toolbar */}
+        <div className="hud-tools pointer-events-auto flex items-center gap-1.5 order-2 lg:order-3">
+          <div className="cel-panel-sm rounded-2xl px-2.5 sm:px-3 py-2 flex items-center gap-2.5 text-[13px] font-black">
+            <span
+              className="inline-flex items-center gap-1 cursor-help"
+              data-tip-title={`${L.score}: ${score}`}
+              data-tip-flavor={F.hud.score}
+            >
+              <ScoreIcon className="w-4 h-4" />
+              <span>{score}</span>
+            </span>
+            <span
+              className="pl-2 border-l-2 border-[#cfb78d] text-[#4e3a29] cursor-help"
+              data-tip-title={`${L.turn} ${state.turn}${!state.endless ? ` / ${state.maxTurns}` : ''}`}
+              data-tip-flavor={F.hud.turn}
+            >
+              {L.turnShort} {state.turn}
+              {!state.endless && <span className="opacity-65">/{state.maxTurns}</span>}
+            </span>
+          </div>
+
+          {metRivals.length > 0 && (
+            <button
+              type="button"
+              onClick={props.onOpenDiplomacy}
+              title={L.diplomacy}
+              className={`cel-btn rounded-xl w-9.5 h-9.5 p-0 relative ${atWarWithAny ? 'cel-btn-crimson' : ''}`}
+            >
+              <Handshake className="size-4.5" />
+              {atWarWithAny && (
+                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#ffe066] border border-[#2a1e17]" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={props.onFocusHome}
+            title={`${L.actHome} (H)`}
+            className="cel-btn rounded-xl w-9.5 h-9.5 p-0 hidden sm:inline-flex"
+          >
+            <Home className="size-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={props.onOpenSave}
+            title={`${L.saveGame} (Ctrl+S)`}
+            className="cel-btn rounded-xl w-9.5 h-9.5 p-0"
+          >
+            <Save className="size-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={props.onToggleMute}
+            title={muted ? L.unmute : L.mute}
+            className="cel-btn rounded-xl w-9.5 h-9.5 p-0 hidden sm:inline-flex"
+          >
+            {muted ? <VolumeX className="size-4.5" /> : <Volume2 className="size-4.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={props.onOpenPause}
+            title={`${L.pauseTitle} (Esc)`}
+            className="cel-btn rounded-xl w-9.5 h-9.5 p-0"
+          >
+            <Pause className="size-4.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* === SUBTLE TOASTS & EARLY ORGANIC HINT === */}
+      <div className="hud-notifications flex-1 min-h-0 flex flex-col items-center pt-2 gap-1.5 pointer-events-none">
+        {state.tutorialStep < 4 && state.factions.player.era === 0 && toasts.length === 0 && !props.orders?.mode && !selectedUnit?.marchTo && !props.unitPopup && (
+          <div className="pointer-events-auto cel-panel-sm rounded-2xl px-3.5 py-2 max-w-lg text-xs font-extrabold text-[#473424] flex items-center gap-2 animate-cel-pop">
+            <Sparkles className="w-3.5 h-3.5 text-[#c77c12] shrink-0" />
+            <span className="leading-snug">{L.hints[state.tutorialStep]}</span>
+            <button
+              type="button"
+              onClick={props.onDismissTutorial}
+              className="opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label={L.close}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {toasts.slice(-3).map((toast) => {
+          const bg =
+            toast.tone === 'gold' || toast.tone === 'era'
+              ? 'bg-[#ffe8a3]'
+              : toast.tone === 'emerald'
+              ? 'bg-[#cef2c4]'
+              : toast.tone === 'crimson'
+              ? 'bg-[#f8c7c2]'
+              : 'bg-[#fdf6e7]';
+          return (
+            <div
+              key={toast.id}
+              className={`border-2 border-[#2a1e17] shadow-[0_3px_0_#2a1e17] rounded-full px-4 py-1 text-xs font-black text-[#2a1e17] animate-cel-banner ${bg}`}
+            >
+              {toast.text}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="hud-bottom flex items-end justify-between gap-3">
+        <div className="selection-anchor pointer-events-auto">
+          {selectedUnit?.ownerId === 'player' && props.orders && (
+            <UnitMenu key={`${selectedUnit.id}-${!!props.unitPopup}`} state={state} unit={selectedUnit} lang={lang} orders={props.orders} popup={props.unitPopup}
+              onAction={props.onUnitAction} onSelectCity={props.onSelectCityOnTile} onClose={props.onClearSelection} />
+          )}
+          {selectedCity?.ownerId === 'player' && (
+            <SettlementMenu key={selectedCity.id} city={selectedCity} {...props} />
+          )}
+
+          {/* 3. Compact Neutral/Foreign Tile Chip */}
+          {selectedTile &&
+            selectedTile.vis > 0 &&
+            !(selectedUnit && selectedUnit.ownerId === 'player') &&
+            !(selectedCity && selectedCity.ownerId === 'player') && (() => {
+              const ty = getTileYields(selectedTile, player);
+              return (
+                <div className="cel-panel-sm rounded-2xl px-3.5 py-2 inline-flex flex-col gap-1 animate-cel-slide">
+                  <div className="font-extrabold text-xs flex items-center gap-2">
+                    <span>{L.terrains[selectedTile.terrain]}</span>
+                    {selectedTile.resource && (
+                      <span className="text-[#8a5214]">• {L.resources[selectedTile.resource]}</span>
+                    )}
+                    {selectedTile.improvement && (
+                      <span className="text-[#2c6f3d]">• {L.improvements[selectedTile.improvement]}</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 text-[11px] font-black">
+                    {ty.food > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[#276b33]">
+                        <FoodIcon className="w-3.5 h-3.5" />
+                        {ty.food}
+                      </span>
+                    )}
+                    {ty.prod > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[#965214]">
+                        <ProdIcon className="w-3.5 h-3.5" />
+                        {ty.prod}
+                      </span>
+                    )}
+                    {ty.lore > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[#24639c]">
+                        <LoreIcon className="w-3.5 h-3.5" />
+                        {ty.lore}
+                      </span>
+                    )}
+                    {ty.gold > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[#9e6b09]">
+                        <GoldIcon className="w-3.5 h-3.5" />
+                        {ty.gold}
+                      </span>
+                    )}
+                    {selectedUnit && selectedUnit.ownerId !== 'player' && (
+                      <span className="text-[#a32e24] pl-1 border-l border-[#cfb78d]">
+                        {L.units[selectedUnit.type].name} ({Math.ceil(selectedUnit.hp)} HP)
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-display italic text-[11px] font-semibold text-[#6b4c2d] leading-snug max-w-[300px] border-l-2 border-[#d49b3e] pl-2 mt-0.5">
+                    {wrapQuote(
+                      selectedUnit && selectedUnit.ownerId !== 'player'
+                        ? F.units[selectedUnit.type]
+                        : selectedCity
+                        ? F.settlements[state.factions[selectedCity.ownerId].era]
+                        : pickTileQuip(selectedTile, state, lang),
+                      lang
+                    )}
+                  </p>
+                </div>
+              );
+            })()}
+        </div>
+
+        {/* Bottom-right iconic circular Turn Dial + fast zoom & direct End Turn chips */}
+        <div className="turn-tools pointer-events-auto flex flex-col items-end gap-2.5 shrink-0">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={props.onToggleYields}
+              aria-pressed={showYields}
+              aria-label={L.toggleYields}
+              data-tip-title={`${L.toggleYields} (Y)`}
+              data-tip-flavor={F.hud.yields}
+              className={`cel-btn rounded-full w-8 h-8 p-0 ${showYields ? 'cel-btn-gold' : ''}`}
+            >
+              <Sprout className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={props.onZoomOut}
+              className="cel-btn rounded-full w-8 h-8 p-0"
+              aria-label={L.zoomOut}
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={props.onZoomIn}
+              className="cel-btn rounded-full w-8 h-8 p-0"
+              aria-label={L.zoomIn}
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {attention && (
+            <button
+              type="button"
+              onClick={props.onForceEndTurn}
+              className="end-shortcut cel-btn rounded-full px-3 py-2 text-xs font-black" title="Shift+Enter"
+            >
+              <Hourglass className="w-3 h-3" />
+              <span>{L.endTurnHint}</span>
+              <span className="hidden sm:inline">
+                {L.turnShort} {state.turn + 1}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={props.onPrimaryTurnButton}
+            className={`turn-dial cel-btn rounded-full w-20 h-20 sm:w-23 sm:h-23 flex-col gap-0.5 p-2 text-center leading-tight ${
+              attention ? 'cel-btn-emerald' : 'cel-btn-gold animate-glow-pulse'
+            }`}
+            title="Space / Enter"
+          >
+            {attention ? (
+              <>
+                <ArrowRight className="w-6 h-6 sm:w-7 sm:h-7 stroke-[2.8]" />
+                <span className="text-[10.5px] sm:text-[11px] font-black">
+                  {attention.kind === 'unit' ? L.nextUnit : L.cityOrder}
+                </span>
+              </>
+            ) : (
+              <>
+                <Hourglass className="w-6 h-6 sm:w-7 sm:h-7 stroke-[2.5]" />
+                <span className="text-[10px] sm:text-[10.5px] font-black leading-none">{L.nextTurn}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
