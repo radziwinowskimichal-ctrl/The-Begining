@@ -607,8 +607,9 @@ export function createBackdropState(): GameState {
   const cap = state.settlements.find((s) => s.ownerId === 'player');
   if (cap) {
     cap.pop = 6;
-    cap.buildings = ['granary', 'megalith', 'agora', 'palisade'];
-    // Expand nice lush ring with farms/pasture/quarry around center town
+    cap.buildings = ['granary', 'canal', 'carpenter', 'kiln', 'megalith', 'agora', 'palisade'];
+    // Expand nice lush ring with farms/pasture/quarry and buildings distributed onto distinct district hexes
+    const capRing: typeof state.tiles[string][] = [];
     for (const c of getHexesInRange(cap, 2)) {
       const t = state.tiles[hexKey(c.q, c.r)];
       if (!t || t.terrain === 'water' || t.terrain === 'coast' || t.terrain === 'mountain') continue;
@@ -619,9 +620,16 @@ export function createBackdropState(): GameState {
           if (t.terrain === 'plains') t.improvement = t.resource === 'mammoth' ? 'pasture' : 'farm';
           else if (t.terrain === 'hills') t.improvement = 'quarry';
           else if (t.terrain === 'forest') t.improvement = 'lumber';
+          capRing.push(t);
         }
       }
     }
+    const capCenter = state.tiles[hexKey(cap.q, cap.r)];
+    if (capCenter) capCenter.buildings = ['granary', 'agora'];
+    if (capRing[0]) capRing[0].buildings = ['canal', 'carpenter'];
+    if (capRing[1]) capRing[1].buildings = ['kiln', 'palisade'];
+    if (capRing[2]) capRing[2].buildings = ['megalith'];
+    cap.workedTileKeys = capRing.slice(0, cap.pop).map((t) => t.key);
 
     // Add a charming satellite hamlet connected by a paved stone trade route with animated ox-cart!
     const partnerTile = state.tileKeys
@@ -638,13 +646,17 @@ export function createBackdropState(): GameState {
       const subId = 'backdrop_sub';
       partnerTile.ownerId = 'player';
       partnerTile.settlementId = subId;
+      partnerTile.buildings = ['granary'];
+      const subRing: typeof state.tiles[string][] = [];
       for (const n of getNeighbors(partnerTile.q, partnerTile.r)) {
         const nt = state.tiles[hexKey(n.q, n.r)];
         if (nt && nt.terrain !== 'water' && !nt.ownerId) {
           nt.ownerId = 'player';
           nt.settlementId = subId;
+          if (isPassableLand(nt)) subRing.push(nt);
         }
       }
+      if (subRing[0]) subRing[0].buildings = ['foundry', 'carpenter'];
       state.settlements.push({
         id: subId,
         name: 'Sydon',
@@ -660,8 +672,9 @@ export function createBackdropState(): GameState {
         maxHp: 100,
         isCapital: false,
         canStrike: false,
-        buildings: ['granary', 'foundry'],
-        producing: null,
+        buildings: ['granary', 'foundry', 'carpenter'],
+        workedTileKeys: subRing.slice(0, 4).map((t) => t.key),
+        producing: { kind: 'building', id: 'kiln', cost: 42, progress: 26, targetHexKey: subRing[1]?.key ?? partnerTile.key },
         productionQueue: [],
         turnsAtLocation: 18,
         foundedTurn: 12,

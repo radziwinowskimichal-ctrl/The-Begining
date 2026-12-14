@@ -2,19 +2,26 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  Building2,
   Compass,
   Crosshair,
   Footprints,
+  Hammer,
   Heart,
+  MapPin,
   Shield,
   Sparkles,
   Swords,
   Users,
   Waves,
 } from 'lucide-react';
-import type { GameState, Language, Tile } from '@/lib/game/types';
-import { getEffectiveUnitDef } from '@/lib/game/data';
+import type { BuildingId, GameState, Language, Tile } from '@/lib/game/types';
+import { getEffectiveBuildingDef, getEffectiveUnitDef, MAX_HEX_BUILDINGS } from '@/lib/game/data';
 import {
+  canPlaceBuildingOnTile,
+  getBuildingPlacementBonusDetails,
+  getNextBorderExpansionPreview,
+  getPlannedBuildingsOnTile,
   getSettlementMaxPop,
   getSettlementYields,
   getTileDefensePct,
@@ -23,7 +30,7 @@ import {
   getWorkedTileKeys,
 } from '@/lib/game/engine';
 import { isPassableLand, tileMoveCost } from '@/lib/game/hex';
-import { getLocalizedTribeName, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
+import { fmt, getLocalizedBuildingInfo, getLocalizedTribeName, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
 import { FLAVOR } from '@/lib/game/flavor';
 import { settlementArt } from '@/lib/game/art';
 import { FoodIcon, GoldIcon, LoreIcon, ProdIcon } from './Icons';
@@ -42,6 +49,9 @@ interface HoverTooltipProps {
   lang: Language;
   revision: number;
   allowMapTip: boolean;
+  placingCityId?: string | null;
+  placingBuildingId?: BuildingId | null;
+  placingMode?: 'set' | 'queue' | 'buy' | null;
 }
 
 function positionBox(el: HTMLElement | null, x: number, y: number, anchor: HTMLElement | null) {
@@ -84,7 +94,16 @@ export function pickTileQuip(tile: Tile, state: GameState, lang: Language): stri
   return F.terrains[tile.terrain][era];
 }
 
-export function HoverTooltip({ state, tileKey, lang, revision, allowMapTip }: HoverTooltipProps) {
+export function HoverTooltip({
+  state,
+  tileKey,
+  lang,
+  revision,
+  allowMapTip,
+  placingCityId,
+  placingBuildingId,
+  placingMode,
+}: HoverTooltipProps) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef({ x: -999, y: -999 });
   const [uiTip, setUiTip] = useState<UiTip | null>(null);
@@ -274,10 +293,100 @@ export function HoverTooltip({ state, tileKey, lang, revision, allowMapTip }: Ho
   const defPct = getTileDefensePct(tile, false);
   const isWorked = !city && tile.ownerId === 'player' && getWorkedTileKeys(state, 'player').has(tile.key);
   const ownerFaction = tile.ownerId ? state.factions[tile.ownerId] : null;
+  const ownerCity = tile.settlementId ? state.settlements.find((s) => s.id === tile.settlementId) ?? null : null;
+  const nextBorderFor =
+    !tile.ownerId && !city
+      ? state.settlements
+          .filter((s) => s.ownerId === 'player')
+          .map((s) => ({ s, preview: getNextBorderExpansionPreview(state, s, lang) }))
+          .find((entry) => entry.preview.tile?.key === tile.key && entry.preview.turnsLeft !== null) ?? null
+      : null;
   const tileQuip = pickTileQuip(tile, state, lang);
+  const tileBuildings = tile.buildings ?? [];
+  const buildingHereCity = state.settlements.find(
+    (s) => s.producing?.kind === 'building' && (s.producing.targetHexKey ?? `${s.q},${s.r}`) === tile.key
+  );
+  const constructingItem = buildingHereCity?.producing;
+  const constructingName =
+    constructingItem && buildingHereCity
+      ? getLocalizedBuildingInfo(lang, state.factions[buildingHereCity.ownerId]?.presetId, constructingItem.id as BuildingId).name
+      : '';
+  const constructingTurns =
+    constructingItem && buildingHereCity
+      ? (() => {
+          const cf = state.factions[buildingHereCity.ownerId];
+          const sy = getSettlementYields(state, buildingHereCity);
+          const isWonder = Boolean(getEffectiveBuildingDef(cf.presetId, constructingItem.id as BuildingId).isWonder);
+          const rate = isWonder && cf.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
+          return Math.max(1, Math.ceil((constructingItem.cost - constructingItem.progress) / Math.max(1, rate)));
+        })()
+      : 0;
+
+  const placingCity =
+    placingCityId && placingBuildingId
+      ? state.settlements.find((s) => s.id === placingCityId && s.ownerId === 'player') ?? null
+      : null;
+
+  const placementPreview =
+    placingCity && placingBuildingId
+      ? (() => {
+          const bInfo = getLocalizedBuildingInfo(lang, player.presetId, placingBuildingId);
+          const excludeProducing = placingMode !== 'queue';
+          const belongs = tile.settlementId === placingCity.id && tile.ownerId === 'player' && passable;
+          const eligible = belongs && canPlaceBuildingOnTile(state, placingCity, tile.key, excludeProducing);
+          const occ = (tile.buildings?.length ?? 0) + getPlannedBuildingsOnTile(state, placingCity, tile.key, excludeProducing);
+          const details = getBuildingPlacementBonusDetails(tile, placingBuildingId, lang);
+          const bonusParts: string[] = [];
+          if (details.bonus.food) bonusParts.push(`+${details.bonus.food} ${L.food}`);
+          if (details.bonus.prod) bonusParts.push(`+${details.bonus.prod} ${L.prod}`);
+          if (details.bonus.lore) bonusParts.push(`+${details.bonus.lore} ${L.lore}`);
+          if (details.bonus.gold) bonusParts.push(`+${details.bonus.gold} ${L.gold}`);
+          return {
+            bName: bInfo.name,
+            belongs,
+            eligible,
+            occ,
+            bonusParts,
+            reasons: details.reasons,
+          };
+        })()
+      : null;
 
   return (
     <div ref={boxRef} className="hover-tooltip" role="tooltip">
+      {placementPreview && (
+        <div
+          className={`ht-placement-card ${
+            !placementPreview.eligible
+              ? 'is-blocked'
+              : placementPreview.bonusParts.length > 0
+              ? ''
+              : 'is-neutral'
+          }`}
+        >
+          <div className="ht-placement-head">
+            <Hammer size={12} className="shrink-0" />
+            <span className="truncate">{placementPreview.bName}</span>
+            {placementPreview.belongs && (
+              <span className="ml-auto tabular-nums">{placementPreview.occ}/{MAX_HEX_BUILDINGS}</span>
+            )}
+          </div>
+          {!placementPreview.belongs ? (
+            <div className="ht-placement-hint">{L.placeNotOwnedWarn}</div>
+          ) : !placementPreview.eligible ? (
+            <div className="ht-placement-hint">{L.placeHexFullWarn}</div>
+          ) : (
+            <>
+              <div className="ht-placement-bonus">
+                {placementPreview.bonusParts.length > 0
+                  ? `${L.synergyBonusLabel}: ${placementPreview.bonusParts.join(', ')}${placementPreview.reasons.length ? ` (${placementPreview.reasons.join(' + ')})` : ''}`
+                  : L.placeNoBonus}
+              </div>
+              <div className="ht-placement-hint">{L.placeClickHexHint}</div>
+            </>
+          )}
+        </div>
+      )}
       {unit && (() => {
         const uf = state.factions[unit.ownerId];
         const tribeId = uf.id !== 'wild' ? uf.presetId : undefined;
@@ -364,7 +473,7 @@ export function HoverTooltip({ state, tileKey, lang, revision, allowMapTip }: Ho
           {tile.vis === 1 && <span className="ht-badge">{L.shroudLabel}</span>}
         </div>
 
-        {(tile.resource || tile.improvement || tile.hasRiver || tile.hasRoad || (ownerFaction && !city)) && (
+        {(tile.resource || tile.improvement || tileBuildings.length > 0 || constructingItem || tile.hasRiver || tile.hasRoad || (ownerFaction && !city) || nextBorderFor) && (
           <div className="ht-tags">
             {tile.resource && (
               <span className="ht-tag ht-tag-res">
@@ -372,7 +481,20 @@ export function HoverTooltip({ state, tileKey, lang, revision, allowMapTip }: Ho
               </span>
             )}
             {tile.improvement && (
-              <span className="ht-tag ht-tag-imp">{L.improvements[tile.improvement]}</span>
+              <span className="ht-tag ht-tag-imp">{L.improvements[tile.improvement]} (1/1)</span>
+            )}
+            {tileBuildings.length > 0 && (
+              <span className="ht-tag ht-tag-imp">
+                <Building2 size={11} /> {fmt(L.hexSlotsLabel, tileBuildings.length)}: {tileBuildings.map((bId) => getLocalizedBuildingInfo(lang, ownerFaction?.presetId, bId).name).join(', ')}
+              </span>
+            )}
+            {constructingItem && (
+              <span className="ht-tag ht-tag-res">
+                <Hammer size={11} /> {L.constructionInProgress}: {constructingName} ({constructingTurns}{L.turnShort})
+              </span>
+            )}
+            {tile.settlementId && !city && tileBuildings.length === 0 && !constructingItem && ownerFaction?.id === 'player' && (
+              <span className="ht-tag">{fmt(L.hexSlotsLabel, 0)}/{MAX_HEX_BUILDINGS}</span>
             )}
             {tile.hasRiver && passable && (
               <span className="ht-tag ht-tag-water"><Waves size={11} /> {L.riverLabel}</span>
@@ -383,7 +505,20 @@ export function HoverTooltip({ state, tileKey, lang, revision, allowMapTip }: Ho
             {ownerFaction && !city && (
               <span className="ht-tag">
                 <span className="ht-dot" style={{ backgroundColor: ownerFaction.color }} />
-                {getLocalizedTribeName(lang, ownerFaction.presetId, ownerFaction.name)}
+                {ownerCity
+                  ? fmt(
+                      L.territoryOf,
+                      ownerCity.name,
+                      ownerFaction.id === 'player'
+                        ? L.yourTribe
+                        : getLocalizedTribeName(lang, ownerFaction.presetId, ownerFaction.name)
+                    )
+                  : getLocalizedTribeName(lang, ownerFaction.presetId, ownerFaction.name)}
+              </span>
+            )}
+            {nextBorderFor && nextBorderFor.preview.turnsLeft !== null && (
+              <span className="ht-tag ht-tag-imp">
+                <MapPin size={11} /> {fmt(L.borderExpandNextTooltip, nextBorderFor.s.name, nextBorderFor.preview.turnsLeft)}
               </span>
             )}
           </div>

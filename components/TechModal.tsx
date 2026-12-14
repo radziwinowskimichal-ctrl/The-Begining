@@ -242,6 +242,7 @@ export function TechModal({ state, initialEra, lang, onUnlockSpark, onAdvanceEra
                   const bInfo = getLocalizedBuildingInfo(lang, player?.presetId, id);
                   const required = def.requiredSpark;
                   const built = state?.settlements.some((city) => city.ownerId === 'player' && city.buildings.includes(id));
+                  const synergyClue = L.buildingSynergies[id];
                   return (
                     <article key={id} className="building-entry" data-tip-title={bInfo.name} data-tip-flavor={F.buildings[id]}>
                       <Miniature art={`building-${id}`} label={bInfo.name} className="building-thumb" />
@@ -252,12 +253,17 @@ export function TechModal({ state, initialEra, lang, onUnlockSpark, onAdvanceEra
                           {bInfo.isTribeUnique && <span className="tribe-codex-badge">{L.tribeUniqueBadge}</span>}
                         </h4>
                         <p>{bInfo.desc}</p>
+                        {synergyClue && (
+                          <small className="text-[#1f5e2c] font-extrabold">
+                            <Sparkles size={12} /> {L.synergyBonusLabel}: {synergyClue}
+                          </small>
+                        )}
                         {built ? <small className="eureka-earned"><Check size={14} /> {L.built}</small>
                           : required && !player?.sparks.includes(required) && (
                             <small><Lock size={12} /> {L.requiresSpark}: {L.sparks[required].name}</small>
                           )}
                       </div>
-                      <strong className="building-cost" title={L.prod}><ProdIcon className="size-5" /> {def.cost}</strong>
+                      <strong className="building-cost tabular-nums" title={L.prod}><ProdIcon className="size-5" /> {def.cost}</strong>
                     </article>
                   );
                 })}

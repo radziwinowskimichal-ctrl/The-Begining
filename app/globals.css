@@ -132,6 +132,26 @@ button:focus-visible {
   text-shadow: 0 1.5px 0 rgba(16, 33, 56, 0.75);
 }
 
+.dismiss-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: #52391e;
+  border-radius: 50%;
+  border: 1.5px solid #977551;
+  background: #fffdf499;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background .18s, transform .15s;
+}
+
+.dismiss-button:hover {
+  background: #ffda89;
+  transform: scale(1.04);
+}
+
 .cel-scroll {
   overflow-y: auto;
   touch-action: pan-y;

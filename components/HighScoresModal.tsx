@@ -24,12 +24,12 @@ export function HighScoresModal({ lang, scores, highlightId, onClose }: HighScor
         className="cel-panel rounded-3xl w-full max-w-2xl max-h-[84vh] flex flex-col overflow-hidden animate-cel-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b-2 border-[#2a1e17] bg-[#f2e2c2]">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b-2 border-[#644426] bg-gradient-to-b from-[#fff4d8] to-[#f3d9a9]">
           <div className="flex items-center gap-2.5">
             <Trophy className="w-6 h-6 text-[#cc8112]" />
             <h2 className="font-display text-xl sm:text-2xl font-bold">{L.highScores}</h2>
           </div>
-          <button type="button" onClick={onClose} className="cel-btn rounded-full w-9 h-9 p-0" aria-label={L.close}>
+          <button type="button" onClick={onClose} className="dismiss-button" aria-label={L.close}>
             <X className="w-4.5 h-4.5" />
           </button>
         </div>
@@ -38,7 +38,7 @@ export function HighScoresModal({ lang, scores, highlightId, onClose }: HighScor
           {scores.length === 0 ? (
             <div className="text-center py-10 text-sm font-bold text-[#6c543e]">{L.noHighScores}</div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2.5">
               {scores.map((entry, idx) => {
                 const isNew = highlightId && entry.id === highlightId;
                 const medalBg =
@@ -58,7 +58,7 @@ export function HighScoresModal({ lang, scores, highlightId, onClose }: HighScor
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
-                        className={`w-7 h-7 rounded-full border-2 border-[#2a1e17] text-xs font-black inline-flex items-center justify-center shrink-0 ${medalBg}`}
+                        className={`w-7 h-7 rounded-full border-2 border-[#2a1e17] text-xs font-black inline-flex items-center justify-center shrink-0 tabular-nums ${medalBg}`}
                       >
                         {idx + 1}
                       </span>
@@ -74,7 +74,7 @@ export function HighScoresModal({ lang, scores, highlightId, onClose }: HighScor
                             {L.victories[entry.victoryType]}
                           </span>
                         </div>
-                        <div className="text-[11px] font-bold text-[#624a37] flex flex-wrap items-center gap-x-2.5">
+                        <div className="text-[11px] font-bold text-[#624a37] flex flex-wrap items-center gap-x-2.5 tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <EraIcon era={entry.era} className="w-3.5 h-3.5" />
                             {L.eras[entry.era].name}
@@ -88,7 +88,7 @@ export function HighScoresModal({ lang, scores, highlightId, onClose }: HighScor
                       </div>
                     </div>
 
-                    <div className="inline-flex items-center gap-1 font-black text-base shrink-0">
+                    <div className="inline-flex items-center gap-1 font-black text-base shrink-0 tabular-nums">
                       <ScoreIcon className="w-4.5 h-4.5" />
                       <span>{entry.score}</span>
                     </div>

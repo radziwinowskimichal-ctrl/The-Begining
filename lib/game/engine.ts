@@ -28,6 +28,7 @@ import {
   getTribeBuildingMod,
   getTribeUnitMod,
   MAP_SIZES,
+  MAX_HEX_BUILDINGS,
   SPARK_MAP,
   SPARKS,
   TRAINABLE_UNITS,
@@ -234,22 +235,355 @@ export function getTileYields(tile: Tile, faction?: Faction): Yields {
   return y;
 }
 
-export function getSettlementWorkedTiles(state: GameState, s: Settlement): Tile[] {
+function tileYieldHeuristic(t: Tile, f?: Faction): number {
+  const y = getTileYields(t, f);
+  return y.food * 1.35 + y.prod * 1.25 + y.lore * 1.4 + y.gold * 0.9;
+}
+
+type SynergyReasonKey = keyof LocaleDictReasons;
+type LocaleDictReasons = (typeof LOCALES)['en']['synergyReasons'];
+
+interface PlacementBonusSpec {
+  bonus: Partial<Yields>;
+  reasonKeys: SynergyReasonKey[];
+}
+
+function evaluateBuildingPlacementSpec(tile: Tile | undefined, bId: BuildingId): PlacementBonusSpec {
+  if (!tile) return { bonus: {}, reasonKeys: [] };
+
+  if (bId === 'drying_rack') {
+    if (tile.resource === 'mammoth') return { bonus: { food: 2 }, reasonKeys: ['mammoth'] };
+    if (tile.resource === 'cattle' || tile.improvement === 'pasture') {
+      return { bonus: { food: 1 }, reasonKeys: ['cattlePasture'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'totem') {
+    if (tile.resource === 'relic') return { bonus: { lore: 2 }, reasonKeys: ['relic'] };
+    if (tile.terrain === 'mountain') return { bonus: { lore: 1 }, reasonKeys: ['mountain'] };
+    if (tile.terrain === 'forest') return { bonus: { lore: 1 }, reasonKeys: ['forest'] };
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'fire_pit') {
+    if (tile.terrain === 'forest' && tile.hasRiver) return { bonus: { food: 1 }, reasonKeys: ['forest', 'river'] };
+    if (tile.terrain === 'forest') return { bonus: { food: 1 }, reasonKeys: ['forest'] };
+    if (tile.hasRiver) return { bonus: { food: 1 }, reasonKeys: ['river'] };
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'basket_store') {
+    if (tile.resource === 'berries' || tile.resource === 'wheat' || tile.improvement === 'farm') {
+      return { bonus: { food: 1 }, reasonKeys: ['berriesWheatFarm'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'flint_knapper') {
+    if (tile.terrain === 'hills' || tile.resource === 'stone' || tile.improvement === 'quarry') {
+      return { bonus: { prod: 1 }, reasonKeys: ['hillsStoneQuarry'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'smoke_lodge') {
+    if (tile.resource === 'mammoth') return { bonus: { food: 1 }, reasonKeys: ['mammoth'] };
+    if (tile.resource === 'cattle' || tile.improvement === 'pasture') {
+      return { bonus: { food: 1 }, reasonKeys: ['cattlePasture'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'granary') {
+    if (tile.resource === 'wheat' || tile.improvement === 'farm') {
+      return { bonus: { food: 1 }, reasonKeys: ['wheatFarm'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'canal') {
+    if (tile.hasRiver) return { bonus: { food: 1 }, reasonKeys: ['river'] };
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'kraal') {
+    if (tile.resource === 'mammoth') return { bonus: { food: 1 }, reasonKeys: ['mammoth'] };
+    if (tile.improvement === 'pasture' || tile.resource === 'cattle') {
+      return { bonus: { food: 1 }, reasonKeys: ['cattlePasture'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'megalith' || bId === 'tablet_house') {
+    if (tile.resource === 'relic' || tile.resource === 'stone') {
+      return { bonus: { lore: 1 }, reasonKeys: ['stoneRelic'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'carpenter') {
+    if (tile.terrain === 'forest' || tile.improvement === 'lumber') {
+      return { bonus: { prod: 1 }, reasonKeys: ['forestLumber'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'palisade' || bId === 'ramparts') {
+    if (tile.terrain === 'hills') return { bonus: { prod: 1 }, reasonKeys: ['hills'] };
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'kiln') {
+    if (tile.terrain === 'hills' || tile.resource === 'copper' || tile.improvement === 'quarry') {
+      return { bonus: { prod: 1 }, reasonKeys: ['hillsCopperQuarry'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'foundry') {
+    if (tile.resource === 'copper') return { bonus: { prod: 2 }, reasonKeys: ['copper'] };
+    if (tile.terrain === 'hills' || tile.improvement === 'quarry') {
+      return { bonus: { prod: 1 }, reasonKeys: ['hillsStoneQuarry'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'agora') {
+    if (tile.hasRiver || tile.terrain === 'coast' || tile.hasRoad) {
+      return { bonus: { gold: 2 }, reasonKeys: ['riverCoastRoad'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'aqueduct') {
+    if (tile.hasRiver) return { bonus: { food: 2 }, reasonKeys: ['river'] };
+    if (tile.terrain === 'hills') return { bonus: { food: 1, prod: 1 }, reasonKeys: ['hills'] };
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  if (bId === 'academy') {
+    if (tile.resource === 'relic' || tile.terrain === 'mountain') {
+      return { bonus: { lore: 2 }, reasonKeys: ['mountainRelic'] };
+    }
+    return { bonus: {}, reasonKeys: [] };
+  }
+
+  return { bonus: {}, reasonKeys: [] };
+}
+
+export function getBuildingPlacementBonus(tile: Tile | undefined, bId: BuildingId): Partial<Yields> {
+  return evaluateBuildingPlacementSpec(tile, bId).bonus;
+}
+
+export function getBuildingPlacementBonusDetails(
+  tile: Tile | undefined,
+  bId: BuildingId,
+  lang: Language
+): { bonus: Partial<Yields>; reasons: string[] } {
+  const spec = evaluateBuildingPlacementSpec(tile, bId);
+  const dict = LOCALES[lang].synergyReasons;
+  return {
+    bonus: spec.bonus,
+    reasons: spec.reasonKeys.map((k) => dict[k]),
+  };
+}
+
+export function getSettlementEligibleBuildingTiles(state: GameState, s: Settlement): Tile[] {
+  const centerKey = hexKey(s.q, s.r);
+  return state.tileKeys
+    .map((k) => state.tiles[k])
+    .filter((t) => t.settlementId === s.id && t.ownerId === s.ownerId && isPassableLand(t))
+    .sort((a, b) => {
+      if (a.key === centerKey) return -1;
+      if (b.key === centerKey) return 1;
+      return hexDist(a, s) - hexDist(b, s) || a.key.localeCompare(b.key);
+    });
+}
+
+export function getPlannedBuildingsOnTile(
+  state: GameState,
+  s: Settlement,
+  tileKey: string,
+  excludeProducing = false
+): number {
+  let count = 0;
+  if (!excludeProducing && s.producing?.kind === 'building' && s.producing.targetHexKey === tileKey) {
+    count++;
+  }
+  for (const q of s.productionQueue ?? []) {
+    if (q.kind === 'building' && q.targetHexKey === tileKey) count++;
+  }
+  return count;
+}
+
+export function canPlaceBuildingOnTile(
+  state: GameState,
+  s: Settlement,
+  tileKey: string,
+  excludeProducing = false
+): boolean {
+  const tile = state.tiles[tileKey];
+  if (!tile || tile.settlementId !== s.id || tile.ownerId !== s.ownerId || !isPassableLand(tile)) {
+    return false;
+  }
+  const existing = tile.buildings?.length ?? 0;
+  const planned = getPlannedBuildingsOnTile(state, s, tileKey, excludeProducing);
+  return existing + planned < MAX_HEX_BUILDINGS;
+}
+
+export function findBestBuildingHex(
+  state: GameState,
+  s: Settlement,
+  bId?: BuildingId,
+  preferredHexKey?: string,
+  excludeProducing = false
+): string | null {
+  if (preferredHexKey && canPlaceBuildingOnTile(state, s, preferredHexKey, excludeProducing)) {
+    return preferredHexKey;
+  }
+  const eligible = getSettlementEligibleBuildingTiles(state, s).filter((t) =>
+    canPlaceBuildingOnTile(state, s, t.key, excludeProducing)
+  );
+  if (eligible.length === 0) return null;
+  const centerKey = hexKey(s.q, s.r);
+  eligible.sort((a, b) => {
+    const synA = bId ? Object.values(getBuildingPlacementBonus(a, bId)).reduce((sum, v) => sum + (v ?? 0), 0) : 0;
+    const synB = bId ? Object.values(getBuildingPlacementBonus(b, bId)).reduce((sum, v) => sum + (v ?? 0), 0) : 0;
+    if (synB !== synA) return synB - synA;
+    const occA = (a.buildings?.length ?? 0) + getPlannedBuildingsOnTile(state, s, a.key, excludeProducing);
+    const occB = (b.buildings?.length ?? 0) + getPlannedBuildingsOnTile(state, s, b.key, excludeProducing);
+    if (occA !== occB) return occA - occB;
+    if (a.key === centerKey) return -1;
+    if (b.key === centerKey) return 1;
+    return hexDist(a, s) - hexDist(b, s);
+  });
+  return eligible[0].key;
+}
+
+export function findBuildingTile(state: GameState, s: Settlement, bId: BuildingId): Tile | undefined {
+  return state.tileKeys
+    .map((k) => state.tiles[k])
+    .find((t) => t.settlementId === s.id && t.buildings?.includes(bId));
+}
+
+export function getSettlementHexLabel(
+  state: GameState,
+  s: Settlement,
+  targetHexKey: string | undefined,
+  lang: Language
+): string {
+  const L = LOCALES[lang];
+  if (!targetHexKey) return L.centerHexLabel;
+  const centerKey = hexKey(s.q, s.r);
+  if (targetHexKey === centerKey) return L.centerHexLabel;
+  const tile = state.tiles[targetHexKey];
+  if (!tile) return L.centerHexLabel;
+  const terrainName = L.terrains[tile.terrain];
+  const dq = tile.q - s.q;
+  const dr = tile.r - s.r;
+  return `${terrainName} (${dq >= 0 ? `+${dq}` : dq},${dr >= 0 ? `+${dr}` : dr})`;
+}
+
+export function syncSettlementWorkedTiles(state: GameState, s: Settlement, autoFill = true): string[] {
   const f = state.factions[s.ownerId];
   const centerKey = hexKey(s.q, s.r);
-  const ownedTiles = state.tileKeys
+  const eligible = state.tileKeys
     .map((k) => state.tiles[k])
     .filter((t) => t.settlementId === s.id && t.key !== centerKey && t.ownerId === s.ownerId);
 
-  ownedTiles.sort((a, b) => {
-    const ya = getTileYields(a, f);
-    const yb = getTileYields(b, f);
-    const sa = ya.food * 1.35 + ya.prod * 1.25 + ya.lore * 1.4 + ya.gold * 0.9;
-    const sb = yb.food * 1.35 + yb.prod * 1.25 + yb.lore * 1.4 + yb.gold * 0.9;
-    return sb - sa;
-  });
+  const eligibleMap = new Map(eligible.map((t) => [t.key, t]));
+  const next: string[] = [];
 
-  return ownedTiles.slice(0, s.pop);
+  if (Array.isArray(s.workedTileKeys)) {
+    for (const k of s.workedTileKeys) {
+      if (eligibleMap.has(k) && !next.includes(k) && next.length < s.pop) {
+        next.push(k);
+      }
+    }
+  }
+
+  if (autoFill && next.length < Math.min(s.pop, eligible.length)) {
+    const remaining = eligible
+      .filter((t) => !next.includes(t.key))
+      .sort((a, b) => tileYieldHeuristic(b, f) - tileYieldHeuristic(a, f));
+    for (const t of remaining) {
+      if (next.length >= s.pop) break;
+      next.push(t.key);
+    }
+  }
+
+  s.workedTileKeys = next;
+  return next;
+}
+
+export function getSettlementWorkedTiles(state: GameState, s: Settlement): Tile[] {
+  const keys = Array.isArray(s.workedTileKeys)
+    ? syncSettlementWorkedTiles(state, s, false)
+    : syncSettlementWorkedTiles(state, s, true);
+  return keys.map((k) => state.tiles[k]).filter((t): t is Tile => Boolean(t));
+}
+
+export function toggleSettlementWorkedTile(
+  state: GameState,
+  settlementId: string,
+  tileKey: string,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s || s.pop <= 0) return false;
+  const centerKey = hexKey(s.q, s.r);
+  const tile = state.tiles[tileKey];
+  if (!tile || tile.key === centerKey || tile.settlementId !== s.id || tile.ownerId !== s.ownerId) {
+    return false;
+  }
+
+  const current = Array.isArray(s.workedTileKeys)
+    ? syncSettlementWorkedTiles(state, s, false)
+    : syncSettlementWorkedTiles(state, s, true);
+
+  const existingIdx = current.indexOf(tileKey);
+  if (existingIdx >= 0) {
+    current.splice(existingIdx, 1);
+  } else {
+    if (current.length >= s.pop) {
+      const f = state.factions[s.ownerId];
+      // Replace lowest-yield worked hex so player keeps 1-click responsiveness within strict pop cap
+      let dropIdx = 0;
+      let lowestScore = Infinity;
+      for (let i = 0; i < current.length; i++) {
+        const wt = state.tiles[current[i]];
+        const sc = wt ? tileYieldHeuristic(wt, f) : -Infinity;
+        if (sc < lowestScore) {
+          lowestScore = sc;
+          dropIdx = i;
+        }
+      }
+      current.splice(dropIdx, 1);
+    }
+    current.push(tileKey);
+  }
+  s.workedTileKeys = current.slice(0, s.pop);
+  tile.popAnim = performance.now();
+  if (s.ownerId === 'player') fx?.onSfx?.('click');
+  return true;
+}
+
+export function renameSettlement(
+  state: GameState,
+  settlementId: string,
+  rawName: string,
+  fx?: VisualEffectsBus
+): boolean {
+  const s = state.settlements.find((c) => c.id === settlementId);
+  if (!s) return false;
+  const cleaned = rawName.trim().replace(/\s+/g, ' ').slice(0, 28);
+  if (!cleaned) return false;
+  if (s.name !== cleaned) {
+    s.name = cleaned;
+  }
+  if (s.ownerId === 'player') fx?.onSfx?.('click');
+  return true;
 }
 
 export function getWorkedTileKeys(state: GameState, fid: FactionId): Set<string> {
@@ -270,7 +604,7 @@ export function getSettlementYields(state: GameState, s: Settlement): Yields {
     gold: f.era >= 2 ? 2 : f.era === 1 ? 1 : 0,
   };
 
-  // Work the best N owned non-center tiles up to settlement pop
+  // Work up to N selected owned non-center tiles (1 per settlement pop)
   const centerKey = hexKey(s.q, s.r);
   const worked = getSettlementWorkedTiles(state, s);
   for (const t of worked) {
@@ -288,7 +622,7 @@ export function getSettlementYields(state: GameState, s: Settlement): Yields {
     y.prod += 4;
   }
 
-  // Buildings & Wonders
+  // Buildings & Wonders (base yields + hex-specific synergy bonus where built)
   for (const bId of s.buildings) {
     const by = getEffectiveBuildingDef(f.presetId, bId).yields;
     if (bId === 'granary' && f.sparks.includes('calendar')) y.food += 2;
@@ -296,6 +630,13 @@ export function getSettlementYields(state: GameState, s: Settlement): Yields {
     y.prod += by.prod ?? 0;
     y.lore += by.lore ?? 0;
     y.gold += by.gold ?? 0;
+
+    const placedTile = findBuildingTile(state, s, bId) ?? centerTile;
+    const syn = getBuildingPlacementBonus(placedTile, bId);
+    y.food += syn.food ?? 0;
+    y.prod += syn.prod ?? 0;
+    y.lore += syn.lore ?? 0;
+    y.gold += syn.gold ?? 0;
   }
 
   // Connected Trade Routes
@@ -939,6 +1280,7 @@ export function attackSettlement(
         t.popAnim = performance.now();
       }
     }
+    syncSettlementWorkedTiles(state, city, true);
     // Remove severed trade routes belonging to old owner involving this city
     state.tradeRoutes = state.tradeRoutes.filter(
       (r) => !(r.ownerId === oldOwner && (r.fromId === city.id || r.toId === city.id))
@@ -1142,6 +1484,15 @@ export function foundSettlement(state: GameState, unitId: string, lang: Language
   };
 
   state.settlements.push(newCity);
+  // Distribute unpacked buildings onto valid city hexes (max 3 per hex)
+  for (const bId of buildings) {
+    const destKey = findBestBuildingHex(state, newCity, bId, centerTile.key, true);
+    if (destKey) {
+      const dt = state.tiles[destKey];
+      dt.buildings = [...(dt.buildings ?? []), bId];
+    }
+  }
+  syncSettlementWorkedTiles(state, newCity, true);
   state.units = state.units.filter((u) => u.id !== unit.id);
   linkOrganicFootpath(state, newCity);
 
@@ -1185,6 +1536,7 @@ export function packPaleolithicCamp(state: GameState, settlementId: string, lang
     if (t.settlementId === s.id) {
       t.settlementId = undefined;
       t.ownerId = undefined;
+      t.buildings = undefined;
     }
   }
 
@@ -1278,6 +1630,7 @@ export function buildImprovement(state: GameState, unitId: string, lang: Languag
     if (near) {
       tile.ownerId = unit.ownerId;
       tile.settlementId = near.id;
+      syncSettlementWorkedTiles(state, near, true);
     }
   }
 
@@ -1516,13 +1869,17 @@ export function getBuildingBlockReason(
   state: GameState,
   s: Settlement,
   bId: BuildingId
-): 'built' | 'wonder' | 'era' | 'spark' | null {
+): 'built' | 'wonder' | 'era' | 'spark' | 'full' | null {
   const f = state.factions[s.ownerId];
   const def = getEffectiveBuildingDef(f.presetId, bId);
   if (s.buildings.includes(bId)) return 'built';
   if (def.isWonder && isWonderBuiltAnywhere(state, bId)) return 'wonder';
   if (def.era > f.era) return 'era';
   if (def.requiredSpark && !f.sparks.includes(def.requiredSpark)) return 'spark';
+  const hasFreeHex = getSettlementEligibleBuildingTiles(state, s).some(
+    (t) => (t.buildings?.length ?? 0) < MAX_HEX_BUILDINGS
+  );
+  if (!hasFreeHex) return 'full';
   return null;
 }
 
@@ -1554,8 +1911,16 @@ export function promoteNextQueuedProduction(state: GameState, s: Settlement): bo
     } else {
       const bId = next.id as BuildingId;
       if (getBuildingBlockReason(state, s, bId)) continue;
+      const destHex = findBestBuildingHex(state, s, bId, next.targetHexKey, true);
+      if (!destHex) continue;
       const cost = getEffectiveBuildingDef(f.presetId, bId).cost;
-      s.producing = { kind: 'building', id: bId, cost, progress: Math.min(next.progress ?? 0, cost) };
+      s.producing = {
+        kind: 'building',
+        id: bId,
+        cost,
+        progress: Math.min(next.progress ?? 0, cost),
+        targetHexKey: destHex,
+      };
       return true;
     }
   }
@@ -1568,7 +1933,8 @@ export function setSettlementProduction(
   settlementId: string,
   kind: 'unit' | 'building',
   id: UnitType | BuildingId,
-  fx?: VisualEffectsBus
+  fx?: VisualEffectsBus,
+  targetHexKey?: string
 ): boolean {
   const s = state.settlements.find((c) => c.id === settlementId);
   if (!s) return false;
@@ -1582,9 +1948,35 @@ export function setSettlementProduction(
   } else {
     const bId = id as BuildingId;
     if (getBuildingBlockReason(state, s, bId)) return false;
+    if (targetHexKey) {
+      // Explicit hex chosen: verify it belongs to s and has room (< MAX_HEX_BUILDINGS considering other queued buildings)
+      const queueCountExcludingSelf = (s.productionQueue ?? []).filter(
+        (q) => q.kind === 'building' && q.id !== bId && q.targetHexKey === targetHexKey
+      ).length;
+      const tile = state.tiles[targetHexKey];
+      if (
+        !tile ||
+        tile.settlementId !== s.id ||
+        tile.ownerId !== s.ownerId ||
+        !isPassableLand(tile) ||
+        (tile.buildings?.length ?? 0) + queueCountExcludingSelf >= MAX_HEX_BUILDINGS
+      ) {
+        return false;
+      }
+    }
+    const chosenHex =
+      targetHexKey ??
+      findBestBuildingHex(
+        state,
+        s,
+        bId,
+        s.producing?.kind === kind && s.producing.id === id ? s.producing.targetHexKey : undefined,
+        true
+      );
+    if (!chosenHex) return false;
     const cost = getEffectiveBuildingDef(f.presetId, bId).cost;
     const prevProg = s.producing?.kind === kind && s.producing.id === id ? s.producing.progress : 0;
-    s.producing = { kind, id, cost, progress: prevProg };
+    s.producing = { kind, id, cost, progress: prevProg, targetHexKey: chosenHex };
     if (Array.isArray(s.productionQueue)) {
       s.productionQueue = s.productionQueue.filter((q) => !(q.kind === 'building' && q.id === bId));
     }
@@ -1598,7 +1990,8 @@ export function enqueueSettlementProduction(
   settlementId: string,
   kind: 'unit' | 'building',
   id: UnitType | BuildingId,
-  fx?: VisualEffectsBus
+  fx?: VisualEffectsBus,
+  targetHexKey?: string
 ): boolean {
   const s = state.settlements.find((c) => c.id === settlementId);
   if (!s) return false;
@@ -1635,7 +2028,12 @@ export function enqueueSettlementProduction(
       );
       if (wonderQueuedElsewhere) return false;
     }
-    item = { kind: 'building', id: bId, cost: def.cost, progress: 0 };
+    if (targetHexKey && !canPlaceBuildingOnTile(state, s, targetHexKey, false)) {
+      return false;
+    }
+    const chosenHex = findBestBuildingHex(state, s, bId, targetHexKey, false);
+    if (!chosenHex) return false;
+    item = { kind: 'building', id: bId, cost: def.cost, progress: 0, targetHexKey: chosenHex };
   }
 
   if (!s.producing) {
@@ -1722,18 +2120,32 @@ function spawnUnitNear(state: GameState, s: Settlement, uType: UnitType): Unit {
   return u;
 }
 
-function applyCompletedBuilding(state: GameState, s: Settlement, bId: BuildingId, lang: Language, fx?: VisualEffectsBus): void {
+function applyCompletedBuilding(
+  state: GameState,
+  s: Settlement,
+  bId: BuildingId,
+  lang: Language,
+  fx?: VisualEffectsBus,
+  targetHexKey?: string
+): void {
   const f = state.factions[s.ownerId];
   const def = getEffectiveBuildingDef(f.presetId, bId);
-  s.buildings.push(bId);
+  const chosenHex = findBestBuildingHex(state, s, bId, targetHexKey, true);
+  if (!chosenHex) return;
+
+  if (!s.buildings.includes(bId)) s.buildings.push(bId);
+  const destTile = state.tiles[chosenHex];
+  if (destTile) {
+    destTile.buildings = [...(destTile.buildings ?? []), bId];
+    destTile.popAnim = performance.now();
+  }
   if (def.defenseBonus) {
     s.maxHp += def.defenseBonus;
     s.hp = Math.min(s.maxHp, s.hp + def.defenseBonus);
   }
   if (def.canCityStrike) s.canStrike = true;
-  const t = state.tiles[hexKey(s.q, s.r)];
-  if (t) t.popAnim = performance.now();
 
+  const effectCoord = destTile ?? s;
   const bName = getLocalizedBuildingInfo(lang, f.presetId, bId).name;
   if (def.isWonder) {
     f.stats.wondersBuilt++;
@@ -1749,15 +2161,15 @@ function applyCompletedBuilding(state: GameState, s: Settlement, bId: BuildingId
       }
     }
     fx?.onSfx?.('era_up');
-    fx?.onBurst?.(s, 'era');
+    fx?.onBurst?.(effectCoord, 'era');
     fx?.onShake?.(8);
     fx?.onToast?.(fmt(LOCALES[lang].toastWonderBuilt, s.name, bName), 'era');
   } else if (s.ownerId === 'player') {
     fx?.onSfx?.('build');
-    fx?.onBurst?.(s, 'found');
+    fx?.onBurst?.(effectCoord, 'found');
     fx?.onToast?.(fmt(LOCALES[lang].toastBuilt, s.name, bName), 'emerald');
   }
-  evaluateEurekas(state, s.ownerId, lang, fx, s);
+  evaluateEurekas(state, s.ownerId, lang, fx, effectCoord);
 }
 
 export function buyWithGold(
@@ -1766,7 +2178,8 @@ export function buyWithGold(
   kind: 'unit' | 'building',
   id: UnitType | BuildingId,
   lang: Language,
-  fx?: VisualEffectsBus
+  fx?: VisualEffectsBus,
+  targetHexKey?: string
 ): boolean {
   const s = state.settlements.find((c) => c.id === settlementId);
   if (!s) return false;
@@ -1805,6 +2218,20 @@ export function buyWithGold(
   } else {
     const bId = id as BuildingId;
     if (getBuildingBlockReason(state, s, bId)) return false;
+    if (targetHexKey) {
+      const tile = state.tiles[targetHexKey];
+      if (
+        !tile ||
+        tile.settlementId !== s.id ||
+        tile.ownerId !== s.ownerId ||
+        !isPassableLand(tile) ||
+        (tile.buildings?.length ?? 0) >= MAX_HEX_BUILDINGS
+      ) {
+        return false;
+      }
+    }
+    const chosenHex = findBestBuildingHex(state, s, bId, targetHexKey, true);
+    if (!chosenHex) return false;
     f.gold -= goldCost;
     if (Array.isArray(s.productionQueue)) {
       s.productionQueue = s.productionQueue.filter((q) => !(q.kind === 'building' && q.id === bId));
@@ -1813,7 +2240,7 @@ export function buyWithGold(
       s.producing = null;
       promoteNextQueuedProduction(state, s);
     }
-    applyCompletedBuilding(state, s, bId, lang, fx);
+    applyCompletedBuilding(state, s, bId, lang, fx, chosenHex);
   }
   checkVictoryOrDefeat(state, lang, fx);
   return true;
@@ -1930,7 +2357,27 @@ export function advanceEra(state: GameState, fid: FactionId, lang: Language, fx?
   return true;
 }
 
-function expandBorders(state: GameState, s: Settlement, lang: Language, fx?: VisualEffectsBus): void {
+export interface BorderExpansionPreview {
+  lockedByEra: boolean;
+  cultureStored: number;
+  cultureNeeded: number;
+  culturePerTurn: number;
+  turnsLeft: number | null;
+  tile: Tile | null;
+  targetLabel: string | null;
+}
+
+export function getSettlementCulturePerTurn(state: GameState, s: Settlement): number {
+  const f = state.factions[s.ownerId];
+  const sy = getSettlementYields(state, s);
+  let buildingCultureBonus = 0;
+  for (const bId of s.buildings) {
+    buildingCultureBonus += getTribeBuildingMod(f.presetId, bId)?.culturePerTurnBonus ?? 0;
+  }
+  return Math.max(2, sy.lore) + (f.sparks.includes('theatre') ? 3 : 0) + buildingCultureBonus;
+}
+
+export function pickNextBorderCandidate(state: GameState, s: Settlement): Tile | null {
   const f = state.factions[s.ownerId];
   const maxR = ERAS[f.era].territoryMaxRadius;
   const candidates = getHexesInRange(s, maxR)
@@ -1942,7 +2389,7 @@ function expandBorders(state: GameState, s: Settlement, lang: Language, fx?: Vis
         t.terrain !== 'water' &&
         getNeighbors(t.q, t.r).some((n) => state.tiles[hexKey(n.q, n.r)]?.settlementId === s.id)
     );
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
     const score = (t: Tile) =>
@@ -1950,13 +2397,63 @@ function expandBorders(state: GameState, s: Settlement, lang: Language, fx?: Vis
       (t.hasRiver ? 8 : 0) +
       (t.terrain === 'plains' ? 6 : t.terrain === 'forest' ? 5 : t.terrain === 'hills' ? 4 : -4) -
       hexDist(t, s) * 3;
-    return score(b) - score(a);
+    return score(b) - score(a) || a.key.localeCompare(b.key);
   });
 
-  const pick = candidates[0];
+  return candidates[0];
+}
+
+export function getNextBorderExpansionPreview(
+  state: GameState,
+  s: Settlement,
+  lang: Language
+): BorderExpansionPreview {
+  const f = state.factions[s.ownerId];
+  const culturePerTurn = getSettlementCulturePerTurn(state, s);
+  if (f.era < 1) {
+    return {
+      lockedByEra: true,
+      cultureStored: s.cultureStored,
+      cultureNeeded: s.cultureNeeded,
+      culturePerTurn: 0,
+      turnsLeft: null,
+      tile: null,
+      targetLabel: null,
+    };
+  }
+  const tile = pickNextBorderCandidate(state, s);
+  if (!tile) {
+    return {
+      lockedByEra: false,
+      cultureStored: s.cultureStored,
+      cultureNeeded: s.cultureNeeded,
+      culturePerTurn,
+      turnsLeft: null,
+      tile: null,
+      targetLabel: null,
+    };
+  }
+  const turnsLeft = Math.max(1, Math.ceil((s.cultureNeeded - s.cultureStored) / Math.max(1, culturePerTurn)));
+  const baseLabel = getSettlementHexLabel(state, s, tile.key, lang);
+  const targetLabel = tile.resource ? `${baseLabel} • ${LOCALES[lang].resources[tile.resource]}` : baseLabel;
+  return {
+    lockedByEra: false,
+    cultureStored: s.cultureStored,
+    cultureNeeded: s.cultureNeeded,
+    culturePerTurn,
+    turnsLeft,
+    tile,
+    targetLabel,
+  };
+}
+
+function expandBorders(state: GameState, s: Settlement, lang: Language, fx?: VisualEffectsBus): void {
+  const pick = pickNextBorderCandidate(state, s);
+  if (!pick) return;
   pick.ownerId = s.ownerId;
   pick.settlementId = s.id;
   pick.popAnim = performance.now();
+  syncSettlementWorkedTiles(state, s, true);
   if (s.ownerId === 'player') {
     fx?.onSfx?.('border');
     fx?.onBurst?.(pick, 'sparkle');
@@ -2054,6 +2551,7 @@ function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language,
         s.foodStored -= s.foodNeeded;
         s.pop++;
         s.foodNeeded = Math.round(16 + s.pop * 9 + s.pop * s.pop * 1.1);
+        syncSettlementWorkedTiles(state, s, true);
         const ct = state.tiles[hexKey(s.q, s.r)];
         if (ct) ct.popAnim = performance.now();
         if (fid === 'player') {
@@ -2072,11 +2570,7 @@ function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language,
 
     // Organic territory border expansion (locked to radius 1 in Paleolithic!)
     if (f.era >= 1) {
-      let buildingCultureBonus = 0;
-      for (const bId of s.buildings) {
-        buildingCultureBonus += getTribeBuildingMod(f.presetId, bId)?.culturePerTurnBonus ?? 0;
-      }
-      s.cultureStored += Math.max(2, sy.lore) + (f.sparks.includes('theatre') ? 3 : 0) + buildingCultureBonus;
+      s.cultureStored += getSettlementCulturePerTurn(state, s);
       if (s.cultureStored >= s.cultureNeeded) {
         s.cultureStored -= s.cultureNeeded;
         s.cultureNeeded = Math.round(s.cultureNeeded * 1.48);
@@ -2110,7 +2604,7 @@ function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language,
             );
           }
         } else {
-          applyCompletedBuilding(state, s, done.id as BuildingId, lang, fx);
+          applyCompletedBuilding(state, s, done.id as BuildingId, lang, fx, done.targetHexKey);
         }
         promoteNextQueuedProduction(state, s);
       }
@@ -2199,6 +2693,10 @@ function runRivalAI(state: GameState, fid: FactionId, lang: Language, fx?: Visua
         'tablet_house',
         'foundry',
         'agora',
+        'kiln',
+        'carpenter',
+        'canal',
+        'kraal',
         'megalith',
         'granary',
         'palisade',

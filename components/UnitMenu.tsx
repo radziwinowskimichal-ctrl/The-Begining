@@ -125,8 +125,8 @@ export function UnitMenu({ state, unit, lang, orders, popup, onAction, onSelectC
     <section
       className={`cel-panel selection-panel unit-orders animate-cel-slide ${popup ? 'at-pointer' : ''}`}
       style={popup ? {
-        left: `clamp(12px, ${popup.x + 506 < viewportWidth ? popup.x + 44 : popup.x - 499}px, 100vw - 467px)`,
-        top: `clamp(80px, ${popup.y - 55}px, 100dvh - 280px)`,
+        left: `clamp(14px, ${popup.x + 506 < viewportWidth ? popup.x + 44 : popup.x - 499}px, 100vw - 472px)`,
+        top: `clamp(82px, ${popup.y - 55}px, 100dvh - 300px)`,
       } : undefined}
       aria-label={L.unitOrders}
     >
@@ -141,13 +141,21 @@ export function UnitMenu({ state, unit, lang, orders, popup, onAction, onSelectC
           <Miniature art={`unit-${unit.type}`} className="size-full" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 title={info.role}>{info.name}</h3>
             {info.isTribeUnique && <span className="tribe-unique-badge">{L.tribeUniqueBadge}</span>}
-            {unit.level > 1 && <span className="text-xs font-black text-amber-800">{L.level} {unit.level}</span>}
-            {unit.fortified && <span className="text-xs font-black text-sky-800">{L.fortified}</span>}
+            {unit.level > 1 && (
+              <span className="rounded-md bg-[#ffe7ae] border border-[#c39038] px-1.5 py-0.5 text-[10.5px] font-black text-[#74420a] tabular-nums">
+                {L.level} {unit.level}
+              </span>
+            )}
+            {unit.fortified && (
+              <span className="rounded-md bg-[#d8eefc] border border-[#5c92b8] px-1.5 py-0.5 text-[10.5px] font-black text-[#174d73]">
+                {L.fortified}
+              </span>
+            )}
           </div>
-          <div className="selection-stats">
+          <div className="selection-stats tabular-nums">
             <span title={L.hp}><Heart size={14} fill="#d35542" stroke="#873621" /> {unit.hp}/{unit.maxHp}</span>
             <span title={L.moves}><Footprints size={16} color="#367861" /> {unit.moves}/{unit.maxMoves}</span>
             {def.strength > 0 && (

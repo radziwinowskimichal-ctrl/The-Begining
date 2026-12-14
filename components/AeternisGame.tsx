@@ -31,9 +31,12 @@ import {
   packPaleolithicCamp,
   performDiplomacy,
   removeQueuedProduction,
+  renameSettlement,
   setSettlementProduction,
+  toggleSettlementWorkedTile,
   unlockSpark,
 } from '@/lib/game/engine';
+import { canPlaceBuildingOnTile } from '@/lib/game/engine';
 import {
   getMapWorldBounds,
   hexKey,
@@ -77,6 +80,12 @@ import { TutorialModal } from './TutorialModal';
 
 type OverlayKind = 'none' | 'tech' | 'saveload' | 'scores' | 'diplomacy' | 'pause' | 'tutorial';
 
+export interface PendingBuildingPlacement {
+  cityId: string;
+  buildingId: BuildingId;
+  mode: 'set' | 'queue' | 'buy';
+}
+
 const MIN_ZOOM = 0.56;
 const MAX_ZOOM = 1.85;
 
@@ -100,6 +109,7 @@ export function AeternisGame() {
   const [unitPopup, setUnitPopup] = useState<{ x: number; y: number } | null>(null);
   const [showYields, setShowYields] = useState<boolean>(true);
   const [tooltipTileKey, setTooltipTileKey] = useState<string | null>(null);
+  const [pendingPlacement, setPendingPlacement] = useState<PendingBuildingPlacement | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -128,13 +138,15 @@ export function AeternisGame() {
   const screenRef = useRef(screen);
   const overlayRef = useRef(overlay);
   const showYieldsRef = useRef(showYields);
+  const pendingPlacementRef = useRef<PendingBuildingPlacement | null>(pendingPlacement);
 
   useLayoutEffect(() => {
     langRef.current = lang;
     screenRef.current = screen;
     overlayRef.current = overlay;
     showYieldsRef.current = showYields;
-  }, [lang, screen, overlay, showYields]);
+    pendingPlacementRef.current = pendingPlacement;
+  }, [lang, screen, overlay, showYields, pendingPlacement]);
 
   const getRenderer = useCallback(() => {
     if (!rendererRef.current) rendererRef.current = new DioramaRenderer();
@@ -181,6 +193,25 @@ export function AeternisGame() {
     document.body.dataset.state = screen === 'playing' ? 'playing' : setup ? 'setup' : 'title';
   }, [screen, setup]);
 
+  const playerEraForMusic: EraId = screen === 'playing' ? (gameState?.factions.player.era ?? 0) : 0;
+
+  useEffect(() => {
+    sound.setMusicScene(screen === 'menu' ? 'menu' : 'playing', playerEraForMusic);
+  }, [screen, playerEraForMusic]);
+
+  useEffect(() => {
+    const unlockAudio = () => sound.unlock();
+    const onVisibility = () => sound.setVisibilityHidden(document.hidden);
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   const handleChangeLang = useCallback((next: Language) => {
     sound.play('click');
     setLang(next);
@@ -192,7 +223,10 @@ export function AeternisGame() {
       const next = !prev;
       sound.setMuted(next);
       saveMuted(next);
-      if (!next) sound.play('click');
+      if (!next) {
+        sound.unlock();
+        sound.play('click');
+      }
       return next;
     });
   }, []);
@@ -226,6 +260,26 @@ export function AeternisGame() {
       cam.vx = 0;
       cam.vy = 0;
       clampCamera(st, cam);
+    },
+    [clampCamera, getCam]
+  );
+
+  const focusCityView = useCallback(
+    (coord: HexCoord) => {
+      const st = gameStateRef.current;
+      if (!st) return;
+      const cam = getCam();
+      const p = hexToWorld(coord.q, coord.r);
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const desktopDrawer = vw >= 900;
+      const idealZoom = desktopDrawer ? 1.38 : vw >= 640 ? 1.16 : 0.94;
+      cam.targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, idealZoom));
+      cam.targetX = p.x + (desktopDrawer ? 165 / cam.targetZoom : 0);
+      cam.targetY = p.y + (desktopDrawer ? 12 / cam.targetZoom : 115 / cam.targetZoom);
+      cam.vx = 0;
+      cam.vy = 0;
+      clampCamera(st, cam);
+      nextRenderTsRef.current = 0;
     },
     [clampCamera, getCam]
   );
@@ -321,6 +375,7 @@ export function AeternisGame() {
       setHighlightScoreId(undefined);
       setUnitPopup(null);
       setTooltipTileKey(null);
+      setPendingPlacement(null);
       setScreen('playing');
       setSetup(false);
       saveToSlot('autosave', LOCALES[langRef.current].autosave, fresh, computeScore(fresh, 'player').total);
@@ -374,6 +429,7 @@ export function AeternisGame() {
       setOverlay('none');
       setUnitPopup(null);
       setTooltipTileKey(null);
+      setPendingPlacement(null);
       setScreen('playing');
       setSetup(false);
       pushToast(LOCALES[langRef.current].loadedOk, 'emerald');
@@ -417,6 +473,7 @@ export function AeternisGame() {
     if (!st || st.gameOver) return;
     setUnitPopup(null);
     setTooltipTileKey(null);
+    setPendingPlacement(null);
     endTurn(st, langRef.current, fxBus);
     if (!st.gameOver) {
       saveToSlot('autosave', LOCALES[langRef.current].autosave, st, computeScore(st, 'player').total);
@@ -431,6 +488,7 @@ export function AeternisGame() {
     const next = getNextAttentionTarget(st);
     if (!next) return false;
     sound.play('select');
+    setPendingPlacement(null);
     if (next.kind === 'unit') {
       st.selectedUnitId = next.unit.id;
       st.selectedSettlementId = null;
@@ -440,11 +498,11 @@ export function AeternisGame() {
       st.selectedSettlementId = next.settlement.id;
       st.selectedUnitId = null;
       st.selectedHexKey = hexKey(next.settlement.q, next.settlement.r);
-      focusCoord(next.settlement);
+      focusCityView(next.settlement);
     }
     bumpUI();
     return true;
-  }, [bumpUI, focusCoord]);
+  }, [bumpUI, focusCityView, focusCoord]);
 
   const handlePrimaryTurnButton = useCallback(() => {
     if (!focusNextAttention()) {
@@ -480,6 +538,7 @@ export function AeternisGame() {
     (next: OverlayKind) => {
       setUnitPopup(null);
       setTooltipTileKey(null);
+      setPendingPlacement(null);
       resetOrders();
       setOverlay(next);
     },
@@ -500,6 +559,46 @@ export function AeternisGame() {
     [getCam]
   );
 
+  const executeBuildingPlacementAtHex = useCallback(
+    (placement: PendingBuildingPlacement, tileKey: string): boolean => {
+      const st = gameStateRef.current;
+      if (!st) return false;
+      const city = st.settlements.find((s) => s.id === placement.cityId && s.ownerId === 'player');
+      if (!city) {
+        setPendingPlacement(null);
+        return false;
+      }
+      const tile = st.tiles[tileKey];
+      const excludeProducing = placement.mode !== 'queue';
+      if (!tile || tile.vis === 0 || tile.settlementId !== city.id || tile.ownerId !== 'player') {
+        sound.play('error');
+        pushToast(LOCALES[langRef.current].placeNotOwnedWarn, 'crimson');
+        return false;
+      }
+      if (!canPlaceBuildingOnTile(st, city, tile.key, excludeProducing)) {
+        sound.play('error');
+        pushToast(LOCALES[langRef.current].placeHexFullWarn, 'crimson');
+        return false;
+      }
+
+      let ok = false;
+      if (placement.mode === 'set') {
+        ok = setSettlementProduction(st, city.id, 'building', placement.buildingId, fxBus, tile.key);
+      } else if (placement.mode === 'queue') {
+        ok = enqueueSettlementProduction(st, city.id, 'building', placement.buildingId, fxBus, tile.key);
+      } else {
+        ok = buyWithGold(st, city.id, 'building', placement.buildingId, langRef.current, fxBus, tile.key);
+      }
+      if (!ok) return false;
+
+      setPendingPlacement(null);
+      fxBus.onBurst?.(tile, 'sparkle');
+      syncAfterMutation();
+      return true;
+    },
+    [fxBus, pushToast, syncAfterMutation]
+  );
+
   const handleHexInteract = useCallback(
     (clientX: number, clientY: number, context = false) => {
       const st = gameStateRef.current;
@@ -514,7 +613,55 @@ export function AeternisGame() {
         return;
       }
 
+      const activePlacement = pendingPlacementRef.current;
+      if (activePlacement && st.selectedSettlementId === activePlacement.cityId) {
+        if (context || !tile || tile.vis === 0) {
+          setPendingPlacement(null);
+          sound.play('click');
+          bumpUI();
+          return;
+        }
+        executeBuildingPlacementAtHex(activePlacement, tile.key);
+        return;
+      }
+
+      const activeCityView = st.selectedSettlementId
+        ? st.settlements.find((s) => s.id === st.selectedSettlementId && s.ownerId === 'player') ?? null
+        : null;
+
+      if (activeCityView && !context && tile && tile.vis > 0) {
+        const centerKey = hexKey(activeCityView.q, activeCityView.r);
+        if (tile.settlementId === activeCityView.id && tile.ownerId === 'player') {
+          if (tile.key !== centerKey) {
+            toggleSettlementWorkedTile(st, activeCityView.id, tile.key, fxBus);
+            bumpUI();
+          }
+          return;
+        }
+        const otherPlayerCity = st.settlements.find((s) => s.ownerId === 'player' && s.q === tile.q && s.r === tile.r);
+        if (otherPlayerCity) {
+          setPendingPlacement(null);
+          st.selectedSettlementId = otherPlayerCity.id;
+          st.selectedUnitId = null;
+          st.selectedHexKey = tile.key;
+          focusCityView(otherPlayerCity);
+          sound.play('select');
+          bumpUI();
+          return;
+        }
+        // Clicking outside this city exits City View cleanly back to strategic map
+        setPendingPlacement(null);
+        st.selectedSettlementId = null;
+        st.selectedHexKey = tile.key;
+        const unitOutside = st.units.find((u) => u.q === tile.q && u.r === tile.r && (u.ownerId === 'player' || tile.vis === 2));
+        st.selectedUnitId = unitOutside ? unitOutside.id : null;
+        sound.play(unitOutside?.ownerId === 'player' ? 'select' : 'click');
+        bumpUI();
+        return;
+      }
+
       if (!tile || tile.vis === 0) {
+        setPendingPlacement(null);
         st.selectedUnitId = null;
         st.selectedSettlementId = null;
         st.selectedHexKey = null;
@@ -536,10 +683,12 @@ export function AeternisGame() {
         if (st.selectedUnitId === unitHere.id) {
           st.selectedUnitId = null;
           st.selectedSettlementId = cityHere.id;
+          focusCityView(cityHere);
         } else {
           st.selectedSettlementId = null;
           st.selectedUnitId = unitHere.id;
         }
+        setPendingPlacement(null);
         st.selectedHexKey = key;
         resetOrders();
         sound.play('select');
@@ -548,16 +697,20 @@ export function AeternisGame() {
       }
 
       if (unitHere && unitHere.ownerId === 'player') {
+        setPendingPlacement(null);
         st.selectedUnitId = unitHere.id;
         st.selectedSettlementId = null;
         st.selectedHexKey = key;
         sound.play('select');
       } else if (cityHere && cityHere.ownerId === 'player') {
+        setPendingPlacement(null);
         st.selectedSettlementId = cityHere.id;
         st.selectedUnitId = null;
         st.selectedHexKey = key;
+        focusCityView(cityHere);
         sound.play('select');
       } else {
+        setPendingPlacement(null);
         st.selectedUnitId = unitHere ? unitHere.id : null;
         st.selectedSettlementId = cityHere ? cityHere.id : null;
         st.selectedHexKey = key;
@@ -566,7 +719,7 @@ export function AeternisGame() {
       resetOrders();
       bumpUI();
     },
-    [bumpUI, orders, commit, resetOrders, screenToWorld]
+    [bumpUI, commit, executeBuildingPlacementAtHex, focusCityView, fxBus, orders, resetOrders, screenToWorld]
   );
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -750,6 +903,9 @@ export function AeternisGame() {
         sound.play('click');
         if (overlayRef.current !== 'none') {
           openOverlay('none');
+        } else if (pendingPlacementRef.current) {
+          setPendingPlacement(null);
+          bumpUI();
         } else if (orders.current?.mode) {
           resetOrders();
         } else if (st.selectedUnitId || st.selectedSettlementId || st.selectedHexKey) {
@@ -956,6 +1112,15 @@ export function AeternisGame() {
       const renderStart = performance.now();
       renderer.update(activeState, dt, cam);
       if (cam.vx || cam.vy) clampCamera(activeState, cam);
+      const selCityView =
+        !isMenu && activeState.selectedSettlementId
+          ? activeState.settlements.find((s) => s.id === activeState.selectedSettlementId && s.ownerId === 'player') ?? null
+          : null;
+      const activePlacementForRender =
+        selCityView && pendingPlacementRef.current?.cityId === selCityView.id
+          ? pendingPlacementRef.current
+          : null;
+
       renderer.render(
         ctx,
         w,
@@ -966,19 +1131,25 @@ export function AeternisGame() {
         timeSec,
         isMenu,
         orders.current,
-        showYieldsRef.current
+        showYieldsRef.current,
+        langRef.current,
+        selCityView
+          ? {
+              settlementId: selCityView.id,
+              placingBuildingId: activePlacementForRender?.buildingId ?? null,
+              placingExcludeProducing: activePlacementForRender?.mode !== 'queue',
+            }
+          : null
       );
       hasDrawnOnce = true;
       const renderEnd = performance.now();
       const renderCost = renderEnd - renderStart;
-      if (renderCost > 12) {
-        nextRenderTsRef.current =
-          renderEnd +
-          (renderer.isAnimating(cam) || dragRef.current.active || keysDownRef.current.size > 0
-            ? Math.min(48, renderCost * 1.2)
-            : 2000);
+      const activelyMoving =
+        renderer.isAnimating(cam) || dragRef.current.active || keysDownRef.current.size > 0;
+      if (activelyMoving) {
+        nextRenderTsRef.current = renderCost > 12 ? renderEnd + Math.min(55, renderCost * 1.2) : 0;
       } else {
-        nextRenderTsRef.current = 0;
+        nextRenderTsRef.current = renderEnd + Math.max(180, renderCost * 4);
       }
     };
 
@@ -1012,7 +1183,7 @@ export function AeternisGame() {
       <canvas
         ref={canvasRef}
         data-testid="game-canvas"
-        className={`block w-full h-full touch-none active:cursor-grabbing ${ordersView?.mode ? 'cursor-crosshair' : 'cursor-grab'}`}
+        className={`block w-full h-full touch-none active:cursor-grabbing ${ordersView?.mode || pendingPlacement ? 'cursor-crosshair' : 'cursor-grab'}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -1125,6 +1296,7 @@ export function AeternisGame() {
                 onSelectUnitOnTile={(unitId) => {
                   const st = gameStateRef.current;
                   if (!st) return;
+                  setPendingPlacement(null);
                   st.selectedUnitId = unitId;
                   st.selectedSettlementId = null;
                   resetOrders();
@@ -1134,9 +1306,15 @@ export function AeternisGame() {
                 onSelectCityOnTile={(cityId) => {
                   const st = gameStateRef.current;
                   if (!st) return;
+                  const city = st.settlements.find((c) => c.id === cityId);
                   setUnitPopup(null);
+                  setPendingPlacement(null);
                   st.selectedSettlementId = cityId;
                   st.selectedUnitId = null;
+                  if (city) {
+                    st.selectedHexKey = hexKey(city.q, city.r);
+                    focusCityView(city);
+                  }
                   resetOrders();
                   sound.play('select');
                   bumpUI();
@@ -1145,6 +1323,7 @@ export function AeternisGame() {
                   const st = gameStateRef.current;
                   if (!st) return;
                   setUnitPopup(null);
+                  setPendingPlacement(null);
                   st.selectedUnitId = null;
                   st.selectedSettlementId = null;
                   st.selectedHexKey = null;
@@ -1154,6 +1333,34 @@ export function AeternisGame() {
                 }}
                 orders={ordersView}
                 unitPopup={unitPopup}
+                pendingPlacement={pendingPlacement}
+                onStartBuildingPlacement={(cityId, buildingId, mode) => {
+                  const cur = pendingPlacementRef.current;
+                  if (cur && cur.cityId === cityId && cur.buildingId === buildingId && cur.mode === mode) {
+                    setPendingPlacement(null);
+                    sound.play('click');
+                  } else {
+                    setPendingPlacement({ cityId, buildingId, mode });
+                    sound.play('select');
+                  }
+                  bumpUI();
+                }}
+                onCancelBuildingPlacement={() => {
+                  setPendingPlacement(null);
+                  sound.play('click');
+                  bumpUI();
+                }}
+                onPlaceBuildingAtHex={(tileKey) => {
+                  const cur = pendingPlacementRef.current;
+                  if (cur) executeBuildingPlacementAtHex(cur, tileKey);
+                }}
+                onRenameCity={(cityId, newName) => {
+                  const st = gameStateRef.current;
+                  if (!st) return false;
+                  const ok = renameSettlement(st, cityId, newName, fxBus);
+                  if (ok) syncAfterMutation();
+                  return ok;
+                }}
                 onUnitAction={(action) => {
                   setUnitPopup(null);
                   command(action);
@@ -1161,6 +1368,7 @@ export function AeternisGame() {
                 onPackCamp={(cityId) => {
                   const st = gameStateRef.current;
                   if (!st) return;
+                  setPendingPlacement(null);
                   packPaleolithicCamp(st, cityId, lang, fxBus);
                   syncAfterMutation();
                 }}
@@ -1170,19 +1378,39 @@ export function AeternisGame() {
                   fireCityStrike(st, cityId, lang, fxBus);
                   syncAfterMutation();
                 }}
-                onSetProduction={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId) => {
+                onToggleWorkedTile={(cityId, tileKey) => {
                   const st = gameStateRef.current;
                   if (!st) return;
-                  if (setSettlementProduction(st, cityId, kind, id, fxBus)) {
-                    st.selectedSettlementId = null;
-                    st.selectedHexKey = null;
-                  }
+                  toggleSettlementWorkedTile(st, cityId, tileKey, fxBus);
                   bumpUI();
                 }}
-                onEnqueueProduction={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId) => {
+                onFocusCity={(cityId) => {
                   const st = gameStateRef.current;
                   if (!st) return;
-                  enqueueSettlementProduction(st, cityId, kind, id, fxBus);
+                  const city = st.settlements.find((c) => c.id === cityId);
+                  if (!city) return;
+                  setUnitPopup(null);
+                  setPendingPlacement(null);
+                  st.selectedSettlementId = city.id;
+                  st.selectedUnitId = null;
+                  st.selectedHexKey = hexKey(city.q, city.r);
+                  resetOrders();
+                  focusCityView(city);
+                  sound.play('select');
+                  bumpUI();
+                }}
+                onSetProduction={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId, targetHexKey?: string) => {
+                  const st = gameStateRef.current;
+                  if (!st) return;
+                  setPendingPlacement(null);
+                  setSettlementProduction(st, cityId, kind, id, fxBus, targetHexKey);
+                  bumpUI();
+                }}
+                onEnqueueProduction={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId, targetHexKey?: string) => {
+                  const st = gameStateRef.current;
+                  if (!st) return;
+                  setPendingPlacement(null);
+                  enqueueSettlementProduction(st, cityId, kind, id, fxBus, targetHexKey);
                   bumpUI();
                 }}
                 onRemoveQueued={(cityId: string, index: number) => {
@@ -1200,22 +1428,22 @@ export function AeternisGame() {
                 onConfirmProduction={() => {
                   const st = gameStateRef.current;
                   if (!st) return;
+                  setPendingPlacement(null);
                   st.selectedSettlementId = null;
                   st.selectedHexKey = null;
                   sound.play('click');
                   bumpUI();
                 }}
-                onBuyWithGold={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId) => {
+                onBuyWithGold={(cityId: string, kind: 'unit' | 'building', id: UnitType | BuildingId, targetHexKey?: string) => {
                   const st = gameStateRef.current;
                   if (!st) return;
-                  if (buyWithGold(st, cityId, kind, id, lang, fxBus) && kind === 'building') {
-                    st.selectedSettlementId = null;
-                    st.selectedHexKey = null;
-                  }
+                  setPendingPlacement(null);
+                  buyWithGold(st, cityId, kind, id, lang, fxBus, targetHexKey);
                   syncAfterMutation();
                 }}
                 onPrimaryTurnButton={() => {
                   setUnitPopup(null);
+                  setPendingPlacement(null);
                   resetOrders();
                   handlePrimaryTurnButton();
                 }}
@@ -1393,6 +1621,21 @@ export function AeternisGame() {
           !unitPopup &&
           !activeGame?.pendingEraBanner &&
           !activeGame?.gameOver
+        }
+        placingCityId={
+          pendingPlacement && activeGame?.selectedSettlementId === pendingPlacement.cityId
+            ? pendingPlacement.cityId
+            : null
+        }
+        placingBuildingId={
+          pendingPlacement && activeGame?.selectedSettlementId === pendingPlacement.cityId
+            ? pendingPlacement.buildingId
+            : null
+        }
+        placingMode={
+          pendingPlacement && activeGame?.selectedSettlementId === pendingPlacement.cityId
+            ? pendingPlacement.mode
+            : null
         }
       />
 

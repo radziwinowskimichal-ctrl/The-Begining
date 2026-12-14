@@ -26,26 +26,26 @@ export function DiplomacyModal({ state, lang, onAction, onClose }: DiplomacyModa
       onClick={onClose}
     >
       <div
-        className="cel-panel rounded-3xl w-full max-w-lg max-h-[82vh] flex flex-col overflow-hidden animate-cel-pop"
+        className="cel-panel rounded-3xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-hidden animate-cel-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b-2 border-[#2a1e17] bg-[#f2e2c2]">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b-2 border-[#644426] bg-gradient-to-b from-[#fff4d8] to-[#f3d9a9]">
+          <div className="flex items-center gap-2.5">
             <Handshake className="w-5.5 h-5.5 text-[#8a5814]" />
-            <h2 className="font-display text-xl font-bold">{L.diplomacy}</h2>
+            <h2 className="font-display text-xl sm:text-2xl font-bold">{L.diplomacy}</h2>
           </div>
           <div className="flex items-center gap-2">
-            <span className="cel-panel-sm rounded-full px-2.5 py-1 text-xs font-black inline-flex items-center gap-1">
+            <span className="cel-panel-sm rounded-full px-3 py-1 text-xs font-black inline-flex items-center gap-1.5 tabular-nums">
               <GoldIcon className="w-3.5 h-3.5" />
               {Math.floor(player.gold)}
             </span>
-            <button type="button" onClick={onClose} className="cel-btn rounded-full w-9 h-9 p-0" aria-label={L.close}>
+            <button type="button" onClick={onClose} className="dismiss-button" aria-label={L.close}>
               <X className="w-4.5 h-4.5" />
             </button>
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 cel-scroll flex flex-col gap-3">
+        <div className="p-4 sm:p-5 cel-scroll flex flex-col gap-3.5">
           {rivals.length === 0 ? (
             <div className="text-center py-8 text-sm font-bold text-[#664e38]">{L.noRivalsMet}</div>
           ) : (
@@ -58,13 +58,13 @@ export function DiplomacyModal({ state, lang, onAction, onClose }: DiplomacyModa
                   ? 'bg-[#ffe699]'
                   : 'bg-[#d4efc9]';
               return (
-                <div key={rf.id} className="cel-card rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div key={rf.id} className="cel-card rounded-2xl p-4 flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-3">
                       <TribeCrest tribeId={rf.presetId} className="w-10 h-10 shrink-0" />
                       <div>
                         <div className="font-display font-bold text-lg leading-tight">{getLocalizedTribeName(lang, rf.presetId, rf.name)}</div>
-                        <div className="text-xs font-bold text-[#5e4735] flex items-center gap-2">
+                        <div className="text-xs font-bold text-[#5e4735] flex items-center gap-2.5 tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <EraIcon era={rf.era} className="w-3.5 h-3.5" />
                             {L.eras[rf.era].name}
@@ -81,11 +81,11 @@ export function DiplomacyModal({ state, lang, onAction, onClose }: DiplomacyModa
                     </span>
                   </div>
 
-                  <p className="text-xs italic font-bold text-[#574130] bg-[#f4e7cb] rounded-xl px-3 py-2 border border-[#cfb78d]">
+                  <p className="text-xs italic font-bold text-[#574130] bg-[#f4e7cb] rounded-xl px-3.5 py-2.5 border border-[#cfb78d]">
                     “{L.dipGreeting[rf.diplomacy]}”
                   </p>
 
-                  <div className="flex items-center justify-between text-[11.5px] font-extrabold text-[#5b4432]">
+                  <div className="flex items-center justify-between text-[12px] font-extrabold text-[#5b4432] tabular-nums">
                     <span>
                       {L.relation}: {rf.relation > 0 ? `+${rf.relation}` : rf.relation}
                     </span>

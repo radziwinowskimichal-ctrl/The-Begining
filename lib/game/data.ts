@@ -361,6 +361,8 @@ export interface BuildingDef {
   scoreBonus?: number;
 }
 
+export const MAX_HEX_BUILDINGS = 3;
+
 export const BUILDINGS: Record<BuildingId, BuildingDef> = {
   totem: {
     id: 'totem',
@@ -376,6 +378,40 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
     yields: { food: 2, prod: 1 },
     scoreBonus: 12,
   },
+  fire_pit: {
+    id: 'fire_pit',
+    era: 0,
+    cost: 22,
+    yields: { food: 1, prod: 1, lore: 1 },
+    defenseBonus: 10,
+    requiredSpark: 'fire',
+    scoreBonus: 16,
+  },
+  basket_store: {
+    id: 'basket_store',
+    era: 0,
+    cost: 24,
+    yields: { food: 2, gold: 1 },
+    requiredSpark: 'basketry',
+    scoreBonus: 18,
+  },
+  flint_knapper: {
+    id: 'flint_knapper',
+    era: 0,
+    cost: 26,
+    yields: { prod: 2, lore: 1 },
+    requiredSpark: 'flint',
+    scoreBonus: 20,
+  },
+  smoke_lodge: {
+    id: 'smoke_lodge',
+    era: 0,
+    cost: 26,
+    yields: { food: 1, prod: 1, gold: 2 },
+    defenseBonus: 15,
+    requiredSpark: 'hideworking',
+    scoreBonus: 20,
+  },
   granary: {
     id: 'granary',
     era: 1,
@@ -386,6 +422,24 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
     requiredSpark: 'pottery',
     scoreBonus: 25,
   },
+  canal: {
+    id: 'canal',
+    era: 1,
+    cost: 36,
+    goldCost: 82,
+    yields: { food: 2, prod: 1 },
+    requiredSpark: 'irrigation',
+    scoreBonus: 26,
+  },
+  kraal: {
+    id: 'kraal',
+    era: 1,
+    cost: 36,
+    goldCost: 82,
+    yields: { food: 2, gold: 2 },
+    requiredSpark: 'husbandry',
+    scoreBonus: 26,
+  },
   megalith: {
     id: 'megalith',
     era: 1,
@@ -393,6 +447,15 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
     yields: { lore: 3 },
     requiredSpark: 'megaliths',
     scoreBonus: 40,
+  },
+  carpenter: {
+    id: 'carpenter',
+    era: 1,
+    cost: 38,
+    goldCost: 86,
+    yields: { prod: 3, gold: 1 },
+    requiredSpark: 'carpentry',
+    scoreBonus: 28,
   },
   palisade: {
     id: 'palisade',
@@ -403,6 +466,15 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
     defenseBonus: 35,
     canCityStrike: true,
     scoreBonus: 20,
+  },
+  kiln: {
+    id: 'kiln',
+    era: 1,
+    cost: 42,
+    goldCost: 94,
+    yields: { prod: 2, lore: 2 },
+    requiredSpark: 'bronze_work',
+    scoreBonus: 32,
   },
   foundry: {
     id: 'foundry',
@@ -487,9 +559,17 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
 export const BUILDING_ORDER: BuildingId[] = [
   'totem',
   'drying_rack',
+  'fire_pit',
+  'basket_store',
+  'flint_knapper',
+  'smoke_lodge',
   'granary',
+  'canal',
+  'kraal',
   'megalith',
+  'carpenter',
   'palisade',
+  'kiln',
   'foundry',
   'agora',
   'tablet_house',

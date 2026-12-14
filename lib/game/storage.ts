@@ -1,5 +1,5 @@
-import type { GameState, HighScoreEntry, Language, SaveRecord, SaveSlotMeta } from './types';
-import { MANUAL_SLOT_COUNT, SAVE_VERSION } from './data';
+import type { BuildingId, GameState, HighScoreEntry, Language, SaveRecord, SaveSlotMeta } from './types';
+import { MANUAL_SLOT_COUNT, MAX_HEX_BUILDINGS, SAVE_VERSION } from './data';
 
 const PREFIX = 'aeternis_v1_';
 const SAVE_INDEX_KEY = `${PREFIX}save_index`;
@@ -136,26 +136,80 @@ export function saveToSlot(slotId: string, label: string, state: GameState, scor
   }
 }
 
+export function migrateGameState(state: GameState): GameState {
+  const legacyNameMap: Record<string, string> = {
+    Solarii: 'Fenicjanie',
+    Sylvanii: 'Sumerowie',
+    Ferran: 'Barbarzyńcy',
+  };
+  for (const f of Object.values(state.factions)) {
+    if (f && legacyNameMap[f.name]) {
+      f.name = legacyNameMap[f.name];
+    }
+  }
+  const passable = (t: GameState['tiles'][string] | undefined) =>
+    Boolean(t && t.terrain !== 'water' && t.terrain !== 'coast' && t.terrain !== 'mountain');
+
+  for (const s of state.settlements ?? []) {
+    if (!Array.isArray(s.productionQueue)) s.productionQueue = [];
+    if (!Array.isArray(s.buildings)) s.buildings = [];
+
+    const centerKey = `${s.q},${s.r}`;
+    const cityTiles = (state.tileKeys ?? [])
+      .map((k) => state.tiles[k])
+      .filter((t) => t && t.settlementId === s.id && t.ownerId === s.ownerId && passable(t))
+      .sort((a, b) => {
+        if (a.key === centerKey) return -1;
+        if (b.key === centerKey) return 1;
+        const da = Math.abs(a.q - s.q) + Math.abs(a.q + a.r - s.q - s.r) + Math.abs(a.r - s.r);
+        const db = Math.abs(b.q - s.q) + Math.abs(b.q + b.r - s.q - s.r) + Math.abs(b.r - s.r);
+        return da - db;
+      });
+
+    const placed = new Set<BuildingId>();
+    for (const t of cityTiles) {
+      if (!Array.isArray(t.buildings)) continue;
+      t.buildings = t.buildings.slice(0, MAX_HEX_BUILDINGS);
+      for (const bId of t.buildings) placed.add(bId);
+    }
+    for (const bId of s.buildings) {
+      if (placed.has(bId)) continue;
+      const slot = cityTiles.find((t) => (t.buildings?.length ?? 0) < MAX_HEX_BUILDINGS);
+      if (slot) {
+        slot.buildings = [...(slot.buildings ?? []), bId];
+        placed.add(bId);
+      }
+    }
+    for (const bId of placed) {
+      if (!s.buildings.includes(bId)) s.buildings.push(bId);
+    }
+
+    if (Array.isArray(s.workedTileKeys)) {
+      const validNonCenter = new Set(
+        (state.tileKeys ?? [])
+          .map((k) => state.tiles[k])
+          .filter((t) => t && t.settlementId === s.id && t.ownerId === s.ownerId && t.key !== centerKey)
+          .map((t) => t.key)
+      );
+      const unique: string[] = [];
+      for (const wk of s.workedTileKeys) {
+        if (validNonCenter.has(wk) && !unique.includes(wk) && unique.length < s.pop) {
+          unique.push(wk);
+        }
+      }
+      s.workedTileKeys = unique;
+    }
+  }
+  return state;
+}
+
 export function loadFromSlot(slotId: string): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_SLOT_PREFIX + slotId);
     if (!raw) return null;
     const record = JSON.parse(raw) as SaveRecord;
     if (!record?.state || !record.state.tiles || !record.state.factions?.player) return null;
-    const legacyNameMap: Record<string, string> = {
-      Solarii: 'Fenicjanie',
-      Sylvanii: 'Sumerowie',
-      Ferran: 'Barbarzyńcy',
-    };
-    for (const f of Object.values(record.state.factions)) {
-      if (f && legacyNameMap[f.name]) {
-        f.name = legacyNameMap[f.name];
-      }
-    }
-    for (const s of record.state.settlements ?? []) {
-      if (!Array.isArray(s.productionQueue)) s.productionQueue = [];
-    }
-    return record.state;
+    return migrateGameState(record.state);
   } catch {
     return null;
   }

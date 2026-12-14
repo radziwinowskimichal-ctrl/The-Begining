@@ -1,18 +1,22 @@
 import type {
+  BuildingId,
   CombatPreview,
   EraId,
   FactionId,
   FloatingText,
   GameState,
   HexCoord,
+  Language,
   Particle,
+  ProductionItem,
   Projectile,
   Settlement,
   Tile,
   Unit,
+  UnitType,
   UnitVisual,
 } from './types';
-import { BUILDINGS, getEffectiveUnitDef, UNITS } from './data';
+import { BUILDINGS, getEffectiveBuildingDef, getEffectiveUnitDef, MAX_HEX_BUILDINGS, UNITS } from './data';
 import {
   type MarchStep,
   type OrderView,
@@ -28,8 +32,27 @@ import {
   isHostileTo,
   tileElevationPx,
 } from './hex';
-import { getTileYields, getUnitCombatStrength, getWorkedTileKeys, previewCombat } from './engine';
+import {
+  canPlaceBuildingOnTile,
+  getBuildingPlacementBonus,
+  getNextBorderExpansionPreview,
+  getPlannedBuildingsOnTile,
+  getSettlementHexLabel,
+  getSettlementWorkedTiles,
+  getSettlementYields,
+  getTileYields,
+  getUnitCombatStrength,
+  getWorkedTileKeys,
+  previewCombat,
+} from './engine';
+import { getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from './i18n';
 import { drawSprite, settlementArt } from './art';
+
+export interface CityViewRenderOptions {
+  settlementId: string;
+  placingBuildingId: BuildingId | null;
+  placingExcludeProducing: boolean;
+}
 
 const parchmentUrl = '/assets/aistudio/fog_0ff65b6b.webp';
 
@@ -433,13 +456,15 @@ export class DioramaRenderer {
       if (!aliveIds.has(id)) this.unitVisuals.delete(id);
     }
 
-    // Gentle rising cozy campfire / chimney smoke puffs from visible settlements
+    // Gentle rising cozy campfire / chimney / kiln smoke puffs from visible settlements & districts
     this.smokeTimer += clampedDt;
     if (this.smokeTimer >= 0.34) {
       this.smokeTimer = 0;
+      const smokedKeys = new Set<string>();
       for (const s of state.settlements) {
         const t = state.tiles[hexKey(s.q, s.r)];
         if (!t || t.vis !== 2) continue;
+        smokedKeys.add(t.key);
         const p = hexToTopWorld(t);
         const era = state.factions[s.ownerId].era;
         const garrison = state.units.some((u) => u.q === s.q && u.r === s.r);
@@ -455,6 +480,37 @@ export class DioramaRenderer {
           alpha: 0.62,
           life: 0,
           maxLife: 1.7,
+          gravity: -2,
+          kind: 'smoke',
+          rot: 0,
+          vrot: 0,
+        });
+      }
+      // Smoke from industrial/kiln district tiles too
+      for (const k of state.tileKeys) {
+        if (smokedKeys.has(k)) continue;
+        const t = state.tiles[k];
+        if (!t || t.vis !== 2 || !t.buildings?.length) continue;
+        const hasSmoker =
+          t.buildings.includes('kiln') ||
+          t.buildings.includes('foundry') ||
+          t.buildings.includes('drying_rack') ||
+          t.buildings.includes('fire_pit') ||
+          t.buildings.includes('smoke_lodge');
+        if (!hasSmoker) continue;
+        const p = hexToTopWorld(t);
+        this.particles.push({
+          x: p.x - 10 + Math.random() * 20,
+          y: p.y - 14,
+          vx: 3.5 + Math.random() * 4,
+          vy: -12 - Math.random() * 6,
+          size: 2.5,
+          endSize: 7.5,
+          color: '#efe7d8',
+          stroke: '#8a7a68',
+          alpha: 0.52,
+          life: 0,
+          maxLife: 1.45,
           gravity: -2,
           kind: 'smoke',
           rot: 0,
@@ -507,7 +563,9 @@ export class DioramaRenderer {
     timeSec: number,
     isBackdrop = false,
     orders?: OrderView | null,
-    showYields = true
+    showYields = true,
+    lang: Language = 'pl',
+    cityView?: CityViewRenderOptions | null
   ): void {
     ctx.clearRect(0, 0, viewW, viewH);
 
@@ -613,8 +671,41 @@ export class DioramaRenderer {
       if (t.hasRoad) this.drawRoad(ctx, state, t);
     }
 
-    // 4. Organic faction territory border ribbons
+    // 4. Organic faction territory border ribbons & worked-hex district overlay for selected city
     this.drawTerritoryBorders(ctx, state, visibleTiles);
+    const selectedCityForOverlay =
+      !isBackdrop && state.selectedSettlementId
+        ? state.settlements.find((s) => s.id === state.selectedSettlementId) ?? null
+        : null;
+    const selectedBorderPreview =
+      selectedCityForOverlay?.ownerId === 'player'
+        ? getNextBorderExpansionPreview(state, selectedCityForOverlay, lang)
+        : null;
+    const activeCityView =
+      !isBackdrop && cityView && selectedCityForOverlay?.ownerId === 'player' && selectedCityForOverlay.id === cityView.settlementId
+        ? selectedCityForOverlay
+        : null;
+    if (activeCityView) {
+      const borderCandidateKey = selectedBorderPreview?.tile?.key;
+      for (const t of visibleTiles) {
+        if (t.vis === 0) continue;
+        if (t.settlementId !== activeCityView.id && t.key !== borderCandidateKey) {
+          this.fillHexTop(ctx, t, 'rgba(34, 24, 15, 0.36)');
+        }
+      }
+    }
+    if (selectedCityForOverlay) {
+      this.drawSelectedCityDistrictOverlay(
+        ctx,
+        state,
+        selectedCityForOverlay,
+        timeSec,
+        lang,
+        hoveredKey,
+        activeCityView?.id === selectedCityForOverlay.id ? cityView : null,
+        selectedBorderPreview
+      );
+    }
 
     // 5. Reachable / Attackable tactical highlight glows
     if (orders?.mode && selectedUnit) {
@@ -640,23 +731,44 @@ export class DioramaRenderer {
     const occupied = new Set(
       state.units.filter((u) => state.tiles[hexKey(u.q, u.r)]?.vis === 2).map((u) => hexKey(u.q, u.r))
     );
+    const activeConstructions = new Map<string, { settlement: Settlement; item: ProductionItem }>();
+    for (const s of state.settlements) {
+      if (s.producing?.kind === 'building') {
+        const destKey = s.producing.targetHexKey ?? hexKey(s.q, s.r);
+        activeConstructions.set(destKey, { settlement: s, item: s.producing });
+      }
+    }
+
     // Keep scenery to the sides of occupied tiles so the moving piece is readable.
     for (const t of visibleTiles) {
       if (!isBackdrop && t.vis === 0) continue;
       const city = settlementByKey.get(t.key);
+      const construction = activeConstructions.get(t.key);
       if (city) {
         this.drawSettlement(ctx, state, t, city, timeSec, occupied.has(t.key));
       } else {
         const busy = occupied.has(t.key);
-        this.drawTerrainProps(ctx, t, timeSec, busy);
-        if (t.improvement) this.drawImprovement(ctx, t, timeSec, busy);
-        if (t.resource && !['farm', 'lumber'].includes(t.improvement ?? '')) this.drawResource(ctx, t, timeSec, busy);
+        const hasBuildings = Boolean(t.buildings?.length);
+        this.drawTerrainProps(ctx, t, timeSec, busy || hasBuildings);
+        if (t.improvement) this.drawImprovement(ctx, t, timeSec, busy || hasBuildings);
+        if (t.resource && !['farm', 'lumber'].includes(t.improvement ?? '')) {
+          this.drawResource(ctx, t, timeSec, busy || hasBuildings);
+        }
+        if (t.buildings?.length) {
+          this.drawDistrictBuildings(ctx, t, t.buildings, timeSec, busy || Boolean(t.improvement));
+        }
+      }
+      if (construction && (isBackdrop || t.vis === 2)) {
+        this.drawConstructionSite(ctx, t, construction.item, timeSec, Boolean(city));
       }
       // Subtle cool parchment veil over previously scouted shroud hexes
       if (!isBackdrop && t.vis === 1) {
         this.fillHexTop(ctx, t, 'rgba(54, 46, 36, 0.34)');
       }
     }
+
+    // 6b. Living miniature citizens moving between centers, districts, and worked hexes
+    this.drawLivingCitizens(ctx, state, timeSec, isBackdrop);
 
     // 7b. Post-terrain Fog of War mask + soft cartographic cloud fringe along explored frontier
     if (!isBackdrop) {
@@ -733,7 +845,15 @@ export class DioramaRenderer {
         s.ownerId === 'player' &&
         s.canStrike &&
         state.units.some((u) => isHostileTo(state, 'player', u.ownerId) && hexDist(s, u) <= 2);
-      this.drawSettlementBanner(ctx, state, t, s, isSel, hasEnemyInRange, isBackdrop);
+      this.drawSettlementBanner(ctx, state, t, s, isSel, hasEnemyInRange, isBackdrop, lang);
+    }
+
+    // 11b. Next border expansion forecast pill + Civ 6 City View placement bonus / citizen pins
+    if (selectedCityForOverlay && selectedCityForOverlay.ownerId === 'player') {
+      this.drawNextBorderExpansionBadge(ctx, state, selectedCityForOverlay, timeSec, lang, selectedBorderPreview);
+      if (activeCityView?.id === selectedCityForOverlay.id && cityView) {
+        this.drawCityViewHexBadges(ctx, state, selectedCityForOverlay, hoveredKey, timeSec, lang, cityView);
+      }
     }
 
     // 12. Combat preview badge floating crisp over hovered enemy
@@ -1019,11 +1139,14 @@ export class DioramaRenderer {
     ctx.lineWidth = isLand ? 1.55 : 0.9;
     ctx.stroke();
 
-    if (isLand && t.ownerId) {
+    if (t.ownerId && t.terrain !== 'water') {
       const owner = state.factions[t.ownerId];
-      if (owner && owner.era >= 1) {
-        this.hexPath(ctx, cx, cy, HEX_SIZE - 1);
-        ctx.fillStyle = owner.color + '1a';
+      if (owner) {
+        const isSelectedCityTile = Boolean(
+          !isBackdrop && state.selectedSettlementId && t.settlementId === state.selectedSettlementId
+        );
+        this.hexPath(ctx, cx, cy, HEX_SIZE - 0.8);
+        ctx.fillStyle = owner.color + (isSelectedCityTile ? '48' : owner.era === 0 ? '2b' : '33');
         ctx.fill();
       }
     }
@@ -1109,31 +1232,52 @@ export class DioramaRenderer {
       if (!f) continue;
       const top = hexToTopWorld(t);
       const isNomadic = f.era === 0;
+      const isSelectedCity = Boolean(state.selectedSettlementId && t.settlementId === state.selectedSettlementId);
+
       for (let d = 0; d < 6; d++) {
         const nd = HEX_DIRS[d];
         const nt = state.tiles[hexKey(t.q + nd.q, t.r + nd.r)];
-        if (nt?.ownerId === t.ownerId) continue;
+        const sameOwner = nt?.ownerId === t.ownerId;
+        const diffCity =
+          sameOwner &&
+          Boolean(t.settlementId) &&
+          Boolean(nt?.settlementId) &&
+          nt!.settlementId !== t.settlementId;
+
+        if (sameOwner && !diffCity) continue;
+
         const p0 = hexCorner(top.x, top.y, HEX_SIZE - 4.2, d, HEX_Y_SCALE);
         const p1 = hexCorner(top.x, top.y, HEX_SIZE - 4.2, (d + 1) % 6, HEX_Y_SCALE);
 
         ctx.beginPath();
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
-        if (isNomadic) {
-          ctx.setLineDash([6, 6]);
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 4.6;
+
+        if (diffCity) {
+          // Crisp internal city-to-city dashed divider inside the same civilization
+          ctx.setLineDash([4, 5]);
+          ctx.strokeStyle = 'rgba(42, 30, 23, 0.55)';
+          ctx.lineWidth = isSelectedCity ? 3.0 : 2.2;
           ctx.stroke();
-          ctx.strokeStyle = f.colorLight;
-          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = isSelectedCity ? '#fff3bf' : f.colorLight;
+          ctx.lineWidth = isSelectedCity ? 1.6 : 1.1;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (isNomadic) {
+          ctx.setLineDash([7, 5]);
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = isSelectedCity ? 5.8 : 5.0;
+          ctx.stroke();
+          ctx.strokeStyle = f.color;
+          ctx.lineWidth = isSelectedCity ? 3.4 : 2.8;
           ctx.stroke();
           ctx.setLineDash([]);
         } else {
           ctx.strokeStyle = INK;
-          ctx.lineWidth = 6.2;
+          ctx.lineWidth = isSelectedCity ? 7.0 : 6.2;
           ctx.stroke();
-          ctx.strokeStyle = f.color;
-          ctx.lineWidth = 3.8;
+          ctx.strokeStyle = isSelectedCity ? f.colorLight : f.color;
+          ctx.lineWidth = isSelectedCity ? 4.4 : 3.8;
           ctx.stroke();
         }
       }
@@ -1399,6 +1543,602 @@ export class DioramaRenderer {
     ctx.restore();
   }
 
+  private drawSelectedCityDistrictOverlay(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    s: Settlement,
+    timeSec: number,
+    lang: Language,
+    hoveredKey?: string | null,
+    cityView?: CityViewRenderOptions | null,
+    cachedBorderPreview?: ReturnType<typeof getNextBorderExpansionPreview> | null
+  ): void {
+    const worked = new Set(getSettlementWorkedTiles(state, s).map((t) => t.key));
+    const centerTile = state.tiles[hexKey(s.q, s.r)];
+    const targetKey = s.producing?.kind === 'building' ? s.producing.targetHexKey : undefined;
+    const placingId = cityView?.placingBuildingId ?? null;
+    const excludeProducing = cityView?.placingExcludeProducing ?? true;
+
+    ctx.save();
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (!t || t.settlementId !== s.id || t.vis === 0) continue;
+      const top = hexToTopWorld(t);
+      const isWorked = worked.has(k);
+      const isCenter = k === centerTile?.key;
+      const isTarget = Boolean(targetKey && targetKey === k);
+      const isHovered = hoveredKey === k;
+
+      if (placingId && s.ownerId === 'player') {
+        const eligible = canPlaceBuildingOnTile(state, s, k, excludeProducing);
+        const syn = getBuildingPlacementBonus(t, placingId);
+        const bonusTotal = (syn.food ?? 0) + (syn.prod ?? 0) + (syn.lore ?? 0) + (syn.gold ?? 0);
+        this.hexPath(ctx, top.x, top.y, HEX_SIZE - 4.2);
+        if (eligible) {
+          const pulse = 0.04 * Math.sin(timeSec * 4.2);
+          ctx.fillStyle =
+            bonusTotal > 0
+              ? `rgba(74, 198, 108, ${(isHovered ? 0.36 : 0.24) + pulse})`
+              : `rgba(255, 224, 102, ${(isHovered ? 0.28 : 0.14) + pulse})`;
+          ctx.fill();
+          ctx.setLineDash(bonusTotal > 0 ? [8, 4] : [5, 5]);
+          ctx.lineDashOffset = -timeSec * 16;
+          ctx.strokeStyle = bonusTotal > 0 ? '#165a31' : '#734b12';
+          ctx.lineWidth = isHovered ? 5.2 : 3.8;
+          ctx.stroke();
+          ctx.strokeStyle = bonusTotal > 0 ? '#97f9b2' : '#ffe37a';
+          ctx.lineWidth = isHovered ? 3 : 2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.fillStyle = 'rgba(54, 34, 24, 0.38)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(182, 74, 58, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      } else {
+        if (cityView && !isCenter) {
+          this.hexPath(ctx, top.x, top.y, HEX_SIZE - 4.5);
+          ctx.fillStyle = isWorked
+            ? isHovered
+              ? 'rgba(255, 224, 102, 0.22)'
+              : 'rgba(255, 224, 102, 0.12)'
+            : isHovered
+            ? 'rgba(255, 250, 232, 0.16)'
+            : 'rgba(255, 250, 232, 0.04)';
+          ctx.fill();
+        }
+
+        if (isWorked || isTarget) {
+          this.hexPath(ctx, top.x, top.y, HEX_SIZE - 5.2);
+          ctx.strokeStyle = isTarget ? '#ffb703' : 'rgba(255, 224, 102, 0.88)';
+          ctx.lineWidth = isTarget ? 2.8 : 2.2;
+          if (isTarget) {
+            ctx.setLineDash([6, 4]);
+            ctx.lineDashOffset = -timeSec * 18;
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (cityView && !isCenter) {
+          this.hexPath(ctx, top.x, top.y, HEX_SIZE - 5.2);
+          ctx.strokeStyle = isHovered ? 'rgba(255, 244, 200, 0.85)' : 'rgba(255, 244, 200, 0.32)';
+          ctx.lineWidth = isHovered ? 2.2 : 1.3;
+          ctx.stroke();
+        }
+      }
+
+      // Subtle slot pips along bottom of hex showing 0..3 building capacity (hidden during placement badges to prevent clutter)
+      if (!placingId && !isCenter && s.ownerId === 'player') {
+        const bCount = t.buildings?.length ?? 0;
+        for (let i = 0; i < MAX_HEX_BUILDINGS; i++) {
+          const px = top.x - 10 + i * 10;
+          const py = top.y + 18;
+          ctx.fillStyle = i < bCount ? '#ffd43b' : 'rgba(42, 30, 23, 0.35)';
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Highlight exact next border expansion target hex on ground when player city is selected
+    if (s.ownerId === 'player') {
+      const borderPreview = cachedBorderPreview ?? getNextBorderExpansionPreview(state, s, lang);
+      if (borderPreview.tile && borderPreview.turnsLeft !== null && borderPreview.tile.vis > 0) {
+        const bTop = hexToTopWorld(borderPreview.tile);
+        const pulse = 0.22 + Math.sin(timeSec * 3.4) * 0.08;
+        this.hexPath(ctx, bTop.x, bTop.y, HEX_SIZE - 3.6);
+        ctx.fillStyle = `rgba(38, 198, 138, ${pulse})`;
+        ctx.fill();
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -timeSec * 15;
+        ctx.strokeStyle = '#125a41';
+        ctx.lineWidth = 4.4;
+        ctx.stroke();
+        ctx.strokeStyle = '#7bf5b8';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Golden tether connecting settlement center to active building construction hex
+    if (centerTile && targetKey && targetKey !== centerTile.key) {
+      const destTile = state.tiles[targetKey];
+      if (destTile && destTile.vis > 0) {
+        const a = hexToTopWorld(centerTile);
+        const b = hexToTopWorld(destTile);
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5 - 16;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y - 6);
+        ctx.quadraticCurveTo(mx, my, b.x, b.y - 6);
+        ctx.strokeStyle = 'rgba(42, 30, 23, 0.55)';
+        ctx.lineWidth = 4.6;
+        ctx.stroke();
+        ctx.setLineDash([6, 6]);
+        ctx.lineDashOffset = -timeSec * 22;
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawCityViewHexBadges(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    s: Settlement,
+    hoveredKey: string | null,
+    timeSec: number,
+    lang: Language,
+    cityView: CityViewRenderOptions
+  ): void {
+    const L = LOCALES[lang];
+    const centerKey = hexKey(s.q, s.r);
+    const worked = new Set(getSettlementWorkedTiles(state, s).map((t) => t.key));
+    const placingId = cityView.placingBuildingId;
+    const excludeProducing = cityView.placingExcludeProducing;
+
+    const unitTokens =
+      lang === 'pl'
+        ? { food: 'Żyw', prod: 'Prod', lore: 'Wied', gold: 'Zł' }
+        : lang === 'de'
+        ? { food: 'Nahr', prod: 'Prod', lore: 'Wiss', gold: 'Gold' }
+        : { food: 'Food', prod: 'Prod', lore: 'Lore', gold: 'Gold' };
+
+    ctx.save();
+    for (const k of state.tileKeys) {
+      const t = state.tiles[k];
+      if (!t || t.settlementId !== s.id || t.vis === 0) continue;
+      const isCenter = k === centerKey;
+      const isHovered = hoveredKey === k;
+      const top = hexToTopWorld(t);
+
+      if (placingId) {
+        const eligible = canPlaceBuildingOnTile(state, s, k, excludeProducing);
+        const occupiedCount =
+          (t.buildings?.length ?? 0) + getPlannedBuildingsOnTile(state, s, k, excludeProducing);
+        const syn = getBuildingPlacementBonus(t, placingId);
+        const parts: string[] = [];
+        if (syn.food) parts.push(`+${syn.food} ${unitTokens.food}`);
+        if (syn.prod) parts.push(`+${syn.prod} ${unitTokens.prod}`);
+        if (syn.lore) parts.push(`+${syn.lore} ${unitTokens.lore}`);
+        if (syn.gold) parts.push(`+${syn.gold} ${unitTokens.gold}`);
+
+        const label = !eligible
+          ? '3/3'
+          : parts.length > 0
+          ? `${parts.join(' ')} • ${occupiedCount}/3`
+          : `${L.noBonusPill} ${occupiedCount}/3`;
+
+        const isSouthNeighbor = t.q === s.q && t.r === s.r + 1;
+        const bob = eligible && parts.length > 0 ? Math.sin(timeSec * 3.8 + t.seed * 5) * 1.4 : 0;
+        const baseY = isCenter ? top.y - 36 : isSouthNeighbor ? top.y + 11 : top.y - 8;
+        const py = baseY + bob;
+
+        ctx.font = '900 10.5px "Nunito Variable", system-ui, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const w = Math.max(38, tw + 14);
+        const h = 19;
+        const bx = top.x - w * 0.5;
+        const by = py - h * 0.5;
+
+        ctx.fillStyle = INK;
+        ctx.beginPath();
+        ctx.roundRect(bx, by + 2, w, h, 9.5);
+        ctx.fill();
+
+        ctx.fillStyle = !eligible
+          ? '#6f2922'
+          : parts.length > 0
+          ? isHovered
+            ? '#248948'
+            : '#1d733c'
+          : isHovered
+          ? '#fff3c4'
+          : '#f8e6be';
+        ctx.strokeStyle = !eligible ? '#f59c90' : parts.length > 0 ? '#a9f8bc' : '#2a1e17';
+        ctx.lineWidth = parts.length > 0 || isHovered ? 1.8 : 1.4;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, w, h, 9.5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = !eligible || parts.length > 0 ? '#fffdf6' : '#2a1e17';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, top.x, py + 0.5);
+      } else if (!isCenter) {
+        const isWorked = worked.has(k);
+        if (!isWorked && !isHovered) continue;
+        const label = isWorked ? `● ${L.workedActive}` : `+ ${L.workedActive}`;
+        ctx.font = '900 9.5px "Nunito Variable", system-ui, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const w = tw + 12;
+        const h = 16;
+        const py = top.y + 20;
+        const bx = top.x - w * 0.5;
+        const by = py - h * 0.5;
+
+        ctx.fillStyle = INK;
+        ctx.beginPath();
+        ctx.roundRect(bx, by + 1.5, w, h, 8);
+        ctx.fill();
+
+        ctx.fillStyle = isWorked ? '#2a7b44' : '#fdf4dd';
+        ctx.strokeStyle = isWorked ? '#b4f6c4' : '#2a1e17';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, w, h, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isWorked ? '#fffdf6' : '#3a2818';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, top.x, py + 0.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawNextBorderExpansionBadge(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    s: Settlement,
+    timeSec: number,
+    lang: Language,
+    cachedPreview?: ReturnType<typeof getNextBorderExpansionPreview> | null
+  ): void {
+    const preview = cachedPreview ?? getNextBorderExpansionPreview(state, s, lang);
+    if (!preview.tile || preview.turnsLeft === null || preview.tile.vis === 0) return;
+
+    const top = hexToTopWorld(preview.tile);
+    const bob = Math.sin(timeSec * 3.1) * 1.6;
+    const label = `+${preview.turnsLeft}${LOCALES[lang].turnShort}`;
+
+    ctx.save();
+    ctx.font = '900 10.5px "Nunito Variable", system-ui, sans-serif';
+    const textW = ctx.measureText(label).width;
+    const w = Math.max(38, textW + 16);
+    const h = 18;
+    const bx = top.x - w * 0.5;
+    const by = top.y - 12 + bob;
+
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.roundRect(bx, by + 2, w, h, 9);
+    ctx.fill();
+
+    ctx.fillStyle = '#185e47';
+    ctx.strokeStyle = '#92f8c6';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, w, h, 9);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ebfff5';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, top.x, by + h * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  private drawBuildingFx(
+    ctx: CanvasRenderingContext2D,
+    bId: BuildingId,
+    bx: number,
+    by: number,
+    time: number,
+    seed: number
+  ): void {
+    if (bId === 'kiln' || bId === 'foundry' || bId === 'drying_rack' || bId === 'fire_pit' || bId === 'smoke_lodge') {
+      const flicker = 0.65 + Math.sin(time * 9.5 + seed * 7) * 0.25;
+      const g = ctx.createRadialGradient(bx, by - 9, 1, bx, by - 9, bId === 'fire_pit' ? 14 : 12);
+      g.addColorStop(0, `rgba(255, 215, 110, ${0.76 * flicker})`);
+      g.addColorStop(1, 'rgba(255, 95, 25, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(bx - 14, by - 23, 28, 26);
+
+      if (bId === 'fire_pit') {
+        const sparkLift = (time * 1.4 + seed) % 1;
+        ctx.fillStyle = `rgba(255, 240, 150, ${1 - sparkLift})`;
+        ctx.beginPath();
+        ctx.arc(bx + Math.sin(time * 6 + seed * 4) * 3.5, by - 10 - sparkLift * 14, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (bId === 'flint_knapper') {
+      const tap = Math.sin(time * 5.2 + seed * 9);
+      if (tap > 0.72) {
+        const r = (tap - 0.72) * 16;
+        ctx.strokeStyle = '#fff5b8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(bx - r, by - 11);
+        ctx.lineTo(bx + r, by - 11);
+        ctx.moveTo(bx, by - 11 - r);
+        ctx.lineTo(bx, by - 11 + r);
+        ctx.stroke();
+      }
+    } else if (bId === 'basket_store') {
+      const glint = 0.5 + 0.5 * Math.sin(time * 2.8 + seed * 8);
+      ctx.fillStyle = `rgba(255, 224, 102, ${0.75 * glint})`;
+      ctx.beginPath();
+      ctx.arc(bx + 6, by - 10, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (bId === 'canal' || bId === 'aqueduct') {
+      const shift = Math.sin(time * 3.1 + seed * 5) * 4;
+      ctx.strokeStyle = 'rgba(130, 236, 255, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx - 9 + shift * 0.4, by - 5);
+      ctx.quadraticCurveTo(bx + shift * 0.4, by - 7.5, bx + 9 + shift * 0.4, by - 5);
+      ctx.stroke();
+    } else if (bId === 'carpenter') {
+      ctx.save();
+      ctx.translate(bx + 7, by - 14);
+      ctx.rotate(time * 2.2 + seed);
+      ctx.strokeStyle = '#7b4c24';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 4; i++) {
+        const ang = (Math.PI * i) / 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(ang) * 4.5, Math.sin(ang) * 4.5);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+    } else if (bId === 'megalith' || bId === 'totem' || bId === 'academy' || bId === 'wonder_library') {
+      const pulse = 0.55 + Math.sin(time * 3.2 + seed * 9) * 0.35;
+      ctx.fillStyle = `rgba(132, 224, 255, ${0.85 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(bx + Math.sin(time * 2 + seed) * 3, by - 22 - Math.abs(Math.cos(time * 2)) * 3, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (bId === 'kraal') {
+      const bob = Math.abs(Math.sin(time * 3.4 + seed * 6)) * 1.4;
+      ctx.fillStyle = '#fff5d6';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(bx - 6, by - 4 - bob, 2.1, 0, Math.PI * 2);
+      ctx.arc(bx + 6, by - 3 - Math.abs(Math.cos(time * 3.1 + seed)) * 1.3, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (bId === 'palisade' || bId === 'ramparts' || bId === 'wonder_citadel') {
+      const wave = Math.sin(time * 4.2 + seed * 4) * 1.6;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(bx + 5, by - 16);
+      ctx.lineTo(bx + 5, by - 25);
+      ctx.stroke();
+      ctx.fillStyle = '#ff6b52';
+      ctx.beginPath();
+      ctx.moveTo(bx + 5, by - 25);
+      ctx.lineTo(bx + 12, by - 23 + wave);
+      ctx.lineTo(bx + 5, by - 20);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  private drawDistrictBuildings(
+    ctx: CanvasRenderingContext2D,
+    t: Tile,
+    buildings: BuildingId[],
+    time: number,
+    crowded: boolean
+  ): void {
+    const { x, y } = hexToTopWorld(t);
+    const list = buildings.slice(0, MAX_HEX_BUILDINGS);
+    if (list.length === 0) return;
+
+    const slots =
+      list.length === 1
+        ? [{ ox: crowded ? 21 : 0, oy: crowded ? 8 : 11, w: crowded ? 28 : 38 }]
+        : list.length === 2
+        ? [
+            { ox: crowded ? -22 : -17, oy: crowded ? 8 : 11, w: crowded ? 25 : 31 },
+            { ox: crowded ? 22 : 18, oy: crowded ? 8 : 11, w: crowded ? 25 : 31 },
+          ]
+        : [
+            { ox: -22, oy: 6, w: 26 },
+            { ox: 22, oy: 6, w: 26 },
+            { ox: 0, oy: crowded ? -8 : 16, w: 26 },
+          ];
+
+    ctx.save();
+    for (let i = 0; i < list.length; i++) {
+      const bId = list[i];
+      const sp = slots[i];
+      const bx = x + sp.ox;
+      const by = y + sp.oy;
+      ctx.fillStyle = 'rgba(42, 30, 23, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - 1, sp.w * 0.42, sp.w * 0.16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawSprite(ctx, `building-${bId}`, bx, by, sp.w, sp.w + 2);
+      this.drawBuildingFx(ctx, bId, bx, by, time, t.seed + i * 0.37);
+    }
+    ctx.restore();
+  }
+
+  private drawConstructionSite(
+    ctx: CanvasRenderingContext2D,
+    t: Tile,
+    item: ProductionItem,
+    time: number,
+    isCityCenter: boolean
+  ): void {
+    const { x, y } = hexToTopWorld(t);
+    const ox = isCityCenter ? 19 : 0;
+    const oy = isCityCenter ? 10 : 6;
+    const pct = Math.min(1, item.progress / Math.max(1, item.cost));
+
+    ctx.save();
+    ctx.translate(x + ox, y + oy);
+
+    // Timber scaffolding base
+    ctx.strokeStyle = '#6c4521';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-13, 3);
+    ctx.lineTo(-13, -15);
+    ctx.moveTo(13, 3);
+    ctx.lineTo(13, -15);
+    ctx.moveTo(-15, -6);
+    ctx.lineTo(15, -6);
+    ctx.moveTo(-15, -13);
+    ctx.lineTo(15, -13);
+    ctx.stroke();
+
+    // Swinging crane arm + hammer bob
+    const swing = Math.sin(time * 4.5 + t.seed * 8);
+    ctx.strokeStyle = '#a36b32';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(11, -14);
+    ctx.lineTo(-2, -23 + swing * 1.4);
+    ctx.stroke();
+
+    // Ghosted blueprint preview rising with construction progress
+    ctx.globalAlpha = 0.55 + pct * 0.38;
+    drawSprite(ctx, `building-${item.id as BuildingId}`, 0, 2, 26, 28);
+    ctx.globalAlpha = 1;
+
+    // Progress spark & animated hammer tap flash
+    if (swing > 0.65) {
+      ctx.fillStyle = '#ffe066';
+      ctx.beginPath();
+      ctx.arc(-2, -11, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawLivingCitizens(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    timeSec: number,
+    isBackdrop: boolean
+  ): void {
+    ctx.save();
+    for (const s of state.settlements) {
+      const centerTile = state.tiles[hexKey(s.q, s.r)];
+      if (!centerTile || (!isBackdrop && centerTile.vis !== 2)) continue;
+      const f = state.factions[s.ownerId];
+      const centerPos = hexToTopWorld(centerTile);
+
+      const worked = getSettlementWorkedTiles(state, s).filter((t) => isBackdrop || t.vis === 2);
+      const districtTiles = state.tileKeys
+        .map((k) => state.tiles[k])
+        .filter((t) => t.settlementId === s.id && t.key !== centerTile.key && (t.buildings?.length ?? 0) > 0 && (isBackdrop || t.vis === 2));
+
+      const destinations: Tile[] = [];
+      for (const wt of worked) destinations.push(wt);
+      for (const dt of districtTiles) {
+        if (!destinations.some((x) => x.key === dt.key)) destinations.push(dt);
+      }
+      if (destinations.length === 0) {
+        // Patrol / hustle right around camp/city center
+        for (let i = 0; i < Math.min(2, s.pop); i++) {
+          const ang = timeSec * 1.1 + i * Math.PI + s.q;
+          const vx = centerPos.x + Math.cos(ang) * 18;
+          const vy = centerPos.y + 8 + Math.sin(ang) * 8;
+          this.drawTinyCitizen(ctx, vx, vy, f.colorLight, timeSec + i, i % 2 === 0);
+        }
+        continue;
+      }
+
+      const walkerCount = Math.min(4, Math.max(1, destinations.length));
+      for (let i = 0; i < walkerCount; i++) {
+        const dest = destinations[i % destinations.length];
+        const destPos = hexToTopWorld(dest);
+        const phase = (timeSec * 0.24 + i * 0.37 + s.q * 0.19) % 2;
+        const u = phase <= 1 ? phase : 2 - phase;
+        const vx = centerPos.x + (destPos.x - centerPos.x) * u;
+        const vy = centerPos.y + 7 + (destPos.y - centerPos.y) * u;
+        this.drawTinyCitizen(ctx, vx, vy, f.colorLight, timeSec * 1.3 + i, phase > 1);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawTinyCitizen(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    tunicColor: string,
+    phase: number,
+    carrying: boolean
+  ): void {
+    const step = Math.abs(Math.sin(phase * 7.5)) * 1.8;
+    ctx.fillStyle = 'rgba(42, 30, 23, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 2, 3.2, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Body
+    ctx.fillStyle = tunicColor;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.roundRect(x - 2.3, y - 5.2 - step, 4.6, 5.4, 1.8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Head
+    ctx.fillStyle = '#f5d2ac';
+    ctx.beginPath();
+    ctx.arc(x, y - 7.1 - step, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Small bundle of grain/wood on return trip
+    if (carrying) {
+      ctx.fillStyle = '#e7b952';
+      ctx.beginPath();
+      ctx.arc(x + 2.8, y - 4.4 - step, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
   private drawSettlement(
     ctx: CanvasRenderingContext2D,
     state: GameState,
@@ -1417,7 +2157,7 @@ export class DioramaRenderer {
     ctx.beginPath();
     ctx.ellipse(0, 8, size * 0.58, size * 0.22, 0, 0, 2 * Math.PI);
     ctx.fill();
-    if (s.buildings.some((id) => BUILDINGS[id].defenseBonus)) {
+    if (s.buildings.some((id) => getEffectiveBuildingDef(f.presetId, id).defenseBonus)) {
       ctx.lineWidth = 4;
       ctx.strokeStyle = '#62492e';
       ctx.stroke();
@@ -1435,9 +2175,18 @@ export class DioramaRenderer {
     if (f.era === 0 && s.pop > 1) drawSprite(ctx, 'building-camp', -17, 4, 31);
     if (f.era === 1 && s.pop > 2) drawSprite(ctx, 'building-village', 18, 6, 32);
     drawSprite(ctx, wonder ? `building-${wonder}` : settlementArt[f.era], 0, 17, size, size - 2);
-    const sides = s.buildings.filter((id) => id !== wonder).slice(-2);
-    sides.forEach((id, i) => {
-      drawSprite(ctx, `building-${id}`, i === 0 ? 22 : -24, 14, 28, 33);
+    const centerBuildings = (t.buildings?.length ? t.buildings : s.buildings)
+      .filter((id) => id !== wonder)
+      .slice(0, MAX_HEX_BUILDINGS);
+    const centerSlots = [
+      { ox: 22, oy: 14 },
+      { ox: -24, oy: 14 },
+      { ox: -16, oy: -4 },
+    ];
+    centerBuildings.forEach((id, i) => {
+      const slot = centerSlots[i % centerSlots.length];
+      drawSprite(ctx, `building-${id}`, slot.ox, slot.oy, 27, 31);
+      this.drawBuildingFx(ctx, id, slot.ox, slot.oy, time, t.seed + i * 0.41);
     });
     if (f.era === 0 || wonder) {
       const flicker = 1.4 * Math.sin(time * 11 + t.seed * 3) + 0.7 * Math.sin(time * 21);
@@ -1479,16 +2228,18 @@ export class DioramaRenderer {
     s: Settlement,
     isSelected: boolean,
     hasEnemyStrike: boolean,
-    isBackdrop: boolean
+    isBackdrop: boolean,
+    lang: Language
   ): void {
     const f = state.factions[s.ownerId];
+    const L = LOCALES[lang];
     const { x, y } = hexToTopWorld(t);
     const by = y + 26;
 
     ctx.save();
     ctx.font = '800 11.5px "Nunito Variable", system-ui, sans-serif';
     const textW = ctx.measureText(s.name).width;
-    const pillW = Math.max(66, textW + 36);
+    const pillW = Math.max(70, textW + 38);
     const pillH = 20;
 
     ctx.fillStyle = INK;
@@ -1550,16 +2301,85 @@ export class DioramaRenderer {
       ctx.fillRect(x - bw * 0.5, by + pillH * 0.5 + 2, bw, 4.5);
       ctx.fillStyle = pct > 0.45 ? '#51cf66' : '#ff5947';
       ctx.fillRect(x - bw * 0.5 + 1, by + pillH * 0.5 + 3, (bw - 2) * pct, 2.5);
-    } else if (!isBackdrop && s.ownerId === 'player' && s.producing) {
-      const bw = pillW - 18;
-      const pct = Math.min(1, s.producing.progress / Math.max(1, s.producing.cost));
-      ctx.fillStyle = INK;
-      ctx.fillRect(x - bw * 0.5, by + pillH * 0.5 + 2, bw, 4);
-      ctx.fillStyle =
-        s.producing.kind === 'building' && BUILDINGS[s.producing.id as keyof typeof BUILDINGS].isWonder
-          ? '#ffd43b'
-          : '#f09c38';
-      ctx.fillRect(x - bw * 0.5 + 1, by + pillH * 0.5 + 3, (bw - 2) * pct, 2);
+    }
+
+    // Production sub-banner for player cities (and diorama backdrop cities) showing what, where, and turns left
+    if (s.ownerId === 'player' || isBackdrop) {
+      const subY = by + pillH * 0.5 + (s.hp < s.maxHp ? 15.5 : 10.5);
+      const qCount = s.productionQueue?.length ?? 0;
+      let labelText = L.idle;
+      let turnsBadge = '';
+      let pct = 0;
+      let accentColor = '#9b8362';
+
+      if (s.producing) {
+        const sy = getSettlementYields(state, s);
+        const isWonder =
+          s.producing.kind === 'building' &&
+          Boolean(getEffectiveBuildingDef(f.presetId, s.producing.id as BuildingId).isWonder);
+        const prodName =
+          s.producing.kind === 'building'
+            ? getLocalizedBuildingInfo(lang, f.presetId, s.producing.id as BuildingId).name
+            : getLocalizedUnitInfo(lang, f.presetId, s.producing.id as UnitType).name;
+        const rate =
+          isWonder && f.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
+        const turnsLeft = Math.max(1, Math.ceil((s.producing.cost - s.producing.progress) / Math.max(1, rate)));
+        const whereLabel =
+          s.producing.kind === 'building' && s.producing.targetHexKey
+            ? ` @ ${getSettlementHexLabel(state, s, s.producing.targetHexKey, lang)}`
+            : '';
+        labelText = `${prodName}${whereLabel}`;
+        turnsBadge = `${turnsLeft}${L.turnShort}${qCount > 0 ? ` +${qCount}` : ''}`;
+        pct = Math.min(1, s.producing.progress / Math.max(1, s.producing.cost));
+        accentColor = isWonder ? '#ffd43b' : '#f09c38';
+      }
+
+      ctx.font = '800 8.9px "Nunito Variable", system-ui, sans-serif';
+      const maxLabelW = 130;
+      let clippedLabel = labelText;
+      if (ctx.measureText(clippedLabel).width > maxLabelW) {
+        while (clippedLabel.length > 4 && ctx.measureText(`${clippedLabel}…`).width > maxLabelW) {
+          clippedLabel = clippedLabel.slice(0, -1);
+        }
+        clippedLabel = `${clippedLabel}…`;
+      }
+      const badgeW = turnsBadge ? ctx.measureText(turnsBadge).width + 8 : 0;
+      const subW = Math.max(pillW - 6, ctx.measureText(clippedLabel).width + badgeW + 18);
+      const subH = 14.5;
+
+      ctx.fillStyle = s.producing ? '#3a2a1d' : '#574837';
+      ctx.strokeStyle = isSelected ? '#ffd43b' : '#1f150f';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(x - subW * 0.5, subY - subH * 0.5, subW, subH, 7.5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Subtle fill track along bottom of sub-pill
+      if (s.producing && pct > 0) {
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(x - subW * 0.5 + 4, subY + subH * 0.5 - 2.4, Math.max(2, (subW - 8) * pct), 1.7);
+      }
+
+      // Tiny colored status dot
+      ctx.fillStyle = s.producing ? accentColor : '#bfb09a';
+      ctx.beginPath();
+      ctx.arc(x - subW * 0.5 + 7, subY - 0.5, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // What + Where label
+      ctx.fillStyle = s.producing ? '#fff6de' : '#dfd2ba';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(clippedLabel, x - subW * 0.5 + 12, subY - 0.5);
+
+      // Turns remaining (+queue count)
+      if (turnsBadge) {
+        ctx.fillStyle = '#ffe066';
+        ctx.font = '900 8.9px "Nunito Variable", system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(turnsBadge, x + subW * 0.5 - 5.5, subY - 0.5);
+      }
     }
     ctx.restore();
   }

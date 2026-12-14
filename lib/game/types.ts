@@ -33,9 +33,17 @@ export type UnitType =
 export type BuildingId =
   | 'totem'
   | 'drying_rack'
+  | 'fire_pit'
+  | 'basket_store'
+  | 'flint_knapper'
+  | 'smoke_lodge'
   | 'granary'
+  | 'canal'
+  | 'kraal'
   | 'megalith'
+  | 'carpenter'
   | 'palisade'
+  | 'kiln'
   | 'foundry'
   | 'agora'
   | 'tablet_house'
@@ -98,6 +106,8 @@ export interface Tile {
   seed: number;
   resource?: ResourceType;
   improvement?: ImprovementType;
+  /** Up to MAX_HEX_BUILDINGS (3) buildings constructed specifically on this hex */
+  buildings?: BuildingId[];
   hasRoad: boolean;
   roadTier: number; // 1: dirt trail, 2: stone road
   /** Paleolithic wild foraging abundance: 0..100 */
@@ -146,6 +156,8 @@ export interface ProductionItem {
   id: UnitType | BuildingId;
   cost: number;
   progress: number;
+  /** Chosen hex key inside the settlement for building projects */
+  targetHexKey?: string;
 }
 
 export interface Settlement {
@@ -164,6 +176,8 @@ export interface Settlement {
   isCapital: boolean;
   canStrike: boolean;
   buildings: BuildingId[];
+  /** Explicit non-center owned hex keys worked by citizens (max count === pop) */
+  workedTileKeys?: string[];
   producing: ProductionItem | null;
   productionQueue?: ProductionItem[];
   turnsAtLocation: number;

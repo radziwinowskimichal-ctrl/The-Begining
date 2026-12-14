@@ -227,3 +227,46 @@
   cursor: not-allowed;
 }
 
+.ht-placement-card {
+  border-radius: 10px;
+  padding: 6px 8px;
+  border: 1.5px solid #4c8c58;
+  background: #e1f6dd;
+  color: #164b24;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ht-placement-card.is-neutral {
+  border-color: #bd8b3a;
+  background: #fff4d3;
+  color: #5b3b12;
+}
+
+.ht-placement-card.is-blocked {
+  border-color: #b44a3d;
+  background: #fae0dc;
+  color: #702119;
+}
+
+.ht-placement-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.ht-placement-bonus {
+  font-size: 11.5px;
+  font-weight: 900;
+}
+
+.ht-placement-hint {
+  font-size: 10px;
+  font-weight: 800;
+  opacity: 0.9;
+}
+
+

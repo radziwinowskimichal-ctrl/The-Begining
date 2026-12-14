@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 
 export default defineConfig([
     {
-        ignores: ["public/assets/aistudio/**", ".next/**"],
+        ignores: ["public/assets/aistudio/**", ".next/**", ".next-dev/**"],
     },
     {
         extends: [...next],

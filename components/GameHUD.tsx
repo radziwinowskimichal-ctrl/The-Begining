@@ -1,17 +1,17 @@
 'use client';
 
 import {
-  ArrowRight, Handshake, Home, Hourglass, Minus, Pause, Plus, Save, Sparkles,
+  ArrowRight, Handshake, Home, Hourglass, MapPin, Minus, Pause, Plus, Save, Sparkles,
   Sprout, Tent, Volume2, VolumeX, X,
 } from 'lucide-react';
-import type { FactionId, GameState, Language, ToastNotice } from '@/lib/game/types';
-import { SPARKS } from '@/lib/game/data';
+import type { BuildingId, FactionId, GameState, Language, ToastNotice, UnitType } from '@/lib/game/types';
+import { getEffectiveBuildingDef, SPARKS } from '@/lib/game/data';
 import {
   canAdvanceEra, canUnlockSpark, computeScore, getFactionIncome, getMaxSettlements, getNextAttentionTarget,
-  getSettlementCount, getTileYields,
+  getSettlementCount, getSettlementHexLabel, getSettlementYields, getTileYields,
 } from '@/lib/game/engine';
 import type { OrderView } from '@/lib/game/hex';
-import { formatEraYear, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
+import { formatEraYear, getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
 import { FLAVOR } from '@/lib/game/flavor';
 import { eraArt } from '@/lib/game/art';
 import { FoodIcon, GoldIcon, LoreIcon, ProdIcon, ScoreIcon } from './Icons';
@@ -19,6 +19,7 @@ import { Miniature } from './Miniature';
 import { UnitMenu, type UnitAction } from './UnitMenu';
 import { SettlementMenu, type ProjectHandler } from './SettlementMenu';
 import { pickTileQuip, wrapQuote } from './HoverTooltip';
+import type { PendingBuildingPlacement } from './AeternisGame';
 import './Orders.css';
 
 interface GameHUDProps {
@@ -38,9 +39,16 @@ interface GameHUDProps {
   onClearSelection: () => void;
   orders: OrderView | null;
   unitPopup: { x: number; y: number } | null;
+  pendingPlacement: PendingBuildingPlacement | null;
+  onStartBuildingPlacement: (cityId: string, buildingId: BuildingId, mode: 'set' | 'queue' | 'buy') => void;
+  onCancelBuildingPlacement: () => void;
+  onPlaceBuildingAtHex: (tileKey: string) => void;
+  onRenameCity: (cityId: string, newName: string) => boolean;
   onUnitAction: (action: UnitAction) => void;
   onPackCamp: (cityId: string) => void;
   onCityStrike: (cityId: string) => void;
+  onToggleWorkedTile: (cityId: string, tileKey: string) => void;
+  onFocusCity: (cityId: string) => void;
   onSetProduction: ProjectHandler;
   onEnqueueProduction: ProjectHandler;
   onRemoveQueued: (cityId: string, index: number) => void;
@@ -82,8 +90,40 @@ export function GameHUD(props: GameHUDProps) {
     ? state.settlements.find((s) => s.id === state.selectedSettlementId) ?? null
     : null;
   const selectedTile = state.selectedHexKey ? state.tiles[state.selectedHexKey] ?? null : null;
+  const playerCities = state.settlements.filter((s) => s.ownerId === 'player');
+  const isPlayerCityView = selectedCity?.ownerId === 'player';
 
   const attention = getNextAttentionTarget(state);
+
+  if (isPlayerCityView && selectedCity) {
+    return (
+      <>
+        {toasts.length > 0 && (
+          <div className="fixed inset-x-0 top-18 z-30 pointer-events-none flex flex-col items-center gap-1.5 px-3">
+            {toasts.slice(-3).map((toast) => {
+              const bg =
+                toast.tone === 'gold' || toast.tone === 'era'
+                  ? 'bg-[#ffe8a3]'
+                  : toast.tone === 'emerald'
+                  ? 'bg-[#cef2c4]'
+                  : toast.tone === 'crimson'
+                  ? 'bg-[#f8c7c2]'
+                  : 'bg-[#fdf6e7]';
+              return (
+                <div
+                  key={toast.id}
+                  className={`border-2 border-[#2a1e17] shadow-[0_3px_0_#2a1e17] rounded-full px-4 py-1 text-xs font-black text-[#2a1e17] animate-cel-banner ${bg}`}
+                >
+                  {toast.text}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <SettlementMenu key={selectedCity.id} city={selectedCity} {...props} />
+      </>
+    );
+  }
 
   return (
     <div className="game-hud fixed inset-0 z-10 pointer-events-none flex flex-col justify-between">
@@ -114,7 +154,7 @@ export function GameHUD(props: GameHUDProps) {
           </div>
         </button>
 
-        <div className="hud-income pointer-events-auto cel-panel-sm rounded-2xl px-3 py-2 flex items-center gap-2.5 sm:gap-3.5 text-[13px] font-black order-3 lg:order-2">
+        <div className="hud-income pointer-events-auto cel-panel-sm rounded-2xl px-3 py-2 flex items-center gap-2.5 sm:gap-3.5 text-[13px] font-black tabular-nums order-3 lg:order-2">
           <span
             className="inline-flex items-center gap-1 cursor-help"
             data-tip-title={`${L.food}: +${income.food}`}
@@ -167,7 +207,7 @@ export function GameHUD(props: GameHUDProps) {
         </div>
 
         <div className="hud-tools pointer-events-auto flex items-center gap-1.5 order-2 lg:order-3">
-          <div className="cel-panel-sm rounded-2xl px-2.5 sm:px-3 py-2 flex items-center gap-2.5 text-[13px] font-black">
+          <div className="cel-panel-sm rounded-2xl px-2.5 sm:px-3 py-2 flex items-center gap-2.5 text-[13px] font-black tabular-nums">
             <span
               className="inline-flex items-center gap-1 cursor-help"
               data-tip-title={`${L.score}: ${score}`}
@@ -243,7 +283,80 @@ export function GameHUD(props: GameHUDProps) {
         </div>
       </div>
 
-      <div className="hud-notifications flex-1 min-h-0 flex flex-col items-center pt-2 gap-1.5 pointer-events-none">
+      {playerCities.length > 0 && (
+        <div className="cities-overview-bar pointer-events-auto" aria-label={L.citiesBarTitle}>
+          {playerCities.map((city) => {
+            const prod = city.producing;
+            const sy = getSettlementYields(state, city);
+            const qLen = city.productionQueue?.length ?? 0;
+            const isSel = selectedCity?.id === city.id;
+            const isWonder =
+              prod?.kind === 'building' &&
+              Boolean(getEffectiveBuildingDef(player.presetId, prod.id as BuildingId).isWonder);
+            const rate =
+              isWonder && player.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
+            const prodName = prod
+              ? prod.kind === 'building'
+                ? getLocalizedBuildingInfo(lang, player.presetId, prod.id as BuildingId).name
+                : getLocalizedUnitInfo(lang, player.presetId, prod.id as UnitType).name
+              : L.idle;
+            const whereLabel =
+              prod?.kind === 'building' && prod.targetHexKey
+                ? getSettlementHexLabel(state, city, prod.targetHexKey, lang)
+                : '';
+            const turnsLeft = prod
+              ? Math.max(1, Math.ceil((prod.cost - prod.progress) / Math.max(1, rate)))
+              : 0;
+            const pct = prod ? Math.min(100, (100 * prod.progress) / Math.max(1, prod.cost)) : 0;
+
+            return (
+              <button
+                key={city.id}
+                type="button"
+                onClick={() => props.onFocusCity(city.id)}
+                className={`cel-panel-sm city-prod-chip ${isSel ? 'is-selected' : ''} ${!prod ? 'is-idle' : ''}`}
+                title={`${city.name} • ${prodName}${whereLabel ? ` @ ${whereLabel}` : ''}`}
+              >
+                <span className="city-prod-pop tabular-nums">{city.pop}</span>
+                {prod ? (
+                  <Miniature
+                    art={prod.kind === 'building' ? `building-${prod.id as BuildingId}` : `unit-${prod.id as UnitType}`}
+                    className="size-7"
+                  />
+                ) : (
+                  <span className="city-prod-idle-dot" />
+                )}
+                <span className="city-prod-info">
+                  <span className="city-prod-city">{city.name}</span>
+                  <span className="city-prod-project">
+                    <span className="truncate">{prodName}</span>
+                    {whereLabel && (
+                      <span className="city-prod-where">
+                        <MapPin size={9} /> {whereLabel}
+                      </span>
+                    )}
+                  </span>
+                </span>
+                {prod ? (
+                  <span className="city-prod-turns tabular-nums">
+                    {turnsLeft}{L.turnShort}
+                    {qLen > 0 && <em>+{qLen}</em>}
+                  </span>
+                ) : (
+                  <span className="city-prod-turns is-idle">{L.idle}</span>
+                )}
+                {prod && (
+                  <span className="city-prod-bar" aria-hidden="true">
+                    <i style={{ width: `${pct}%` }} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="hud-notifications flex-1 min-h-0 flex flex-col items-center pt-1.5 gap-1.5 pointer-events-none">
         {state.tutorialStep < 4 && state.factions.player.era === 0 && toasts.length === 0 && !props.orders?.mode && !selectedUnit?.marchTo && !props.unitPopup && (
           <div className="pointer-events-auto cel-panel-sm rounded-2xl px-3.5 py-2 max-w-lg text-xs font-extrabold text-[#473424] flex items-center gap-2 animate-cel-pop">
             <Sparkles className="w-3.5 h-3.5 text-[#c77c12] shrink-0" />
