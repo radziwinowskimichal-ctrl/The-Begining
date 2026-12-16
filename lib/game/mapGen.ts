@@ -89,6 +89,9 @@ function makeFaction(id: FactionId, presetId: TribePresetId, isAI: boolean, star
     gold: id === 'player' ? 10 : 8,
     sparks: [],
     eurekas: [],
+    activeResearch: null,
+    researchQueue: [],
+    researchProgress: {},
     diplomacy: id === 'player' ? 'peace' : 'unmet',
     relation: id === 'player' ? 100 : 12,
     giftCooldown: 0,
@@ -117,7 +120,8 @@ export function getUnitVision(state: GameState, unit: Unit, tile = state.tiles[h
   const owner = state.factions[unit.ownerId];
   const def = getEffectiveUnitDef(owner?.id !== 'wild' ? owner?.presetId : undefined, unit.type);
   const tracks = def.canForage && owner?.sparks.includes('tracking');
-  return def.vision + Number(tile?.terrain === 'hills') + (tracks ? 1 : 0);
+  const stars = def.isCivilian && owner?.sparks.includes('star_lore');
+  return def.vision + Number(tile?.terrain === 'hills') + (tracks ? 1 : 0) + (stars ? 1 : 0);
 }
 
 export function recomputePlayerVisibility(state: GameState): void {
@@ -410,6 +414,9 @@ export function generateWorld(config: GameConfig): GameState {
       gold: 0,
       sparks: [],
       eurekas: [],
+      activeResearch: null,
+      researchQueue: [],
+      researchProgress: {},
       diplomacy: 'war',
       relation: -100,
       giftCooldown: 0,

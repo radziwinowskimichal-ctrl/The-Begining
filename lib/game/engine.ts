@@ -56,7 +56,7 @@ function allocId(state: GameState, prefix: string): string {
 
 export function getSettlementMaxPop(state: GameState, settlement: Settlement): number {
   const faction = state.factions[settlement.ownerId];
-  let cap = ERAS[faction.era].maxPop;
+  let cap = ERAS[faction.era].maxPop + (faction.sparks.includes('agronomy') ? 1 : 0);
   for (const bId of settlement.buildings) {
     cap += getEffectiveBuildingDef(faction.presetId, bId).popCapBonus ?? 0;
   }
@@ -84,16 +84,66 @@ export function getMissingTechPrerequisites(faction: Faction, id: SparkId): Spar
   return getTechPrerequisites(id).filter((req) => !faction.sparks.includes(req));
 }
 
+export function getTechProgress(faction: Faction, sparkId: SparkId): number {
+  if (faction.sparks.includes(sparkId)) return getSparkCost(faction, sparkId);
+  return Math.max(0, faction.researchProgress?.[sparkId] ?? 0);
+}
+
+export function getTechRemainingLore(faction: Faction, sparkId: SparkId): number {
+  if (faction.sparks.includes(sparkId)) return 0;
+  return Math.max(0, getSparkCost(faction, sparkId) - getTechProgress(faction, sparkId));
+}
+
+export function getTechTurnsEstimate(
+  faction: Faction,
+  sparkId: SparkId,
+  loreIncome: number
+): { exact: number; whole: number; remaining: number; cost: number; progress: number } | null {
+  const def = SPARK_MAP[sparkId];
+  if (!def) return null;
+  const cost = getSparkCost(faction, sparkId);
+  const progress = Math.min(cost, getTechProgress(faction, sparkId));
+  const remaining = Math.max(0, cost - progress);
+  if (faction.sparks.includes(sparkId)) {
+    return { exact: 0, whole: 0, remaining: 0, cost, progress: cost };
+  }
+  if (loreIncome <= 0) return null;
+  const exact = Number((remaining / loreIncome).toFixed(1));
+  return {
+    exact,
+    whole: Math.max(1, Math.ceil(remaining / loreIncome)),
+    remaining,
+    cost,
+    progress,
+  };
+}
+
+export function formatTechTurns(exact: number, lang: Language): string {
+  if (exact <= 0) return '1';
+  const roundedInt = Math.round(exact);
+  if (Math.abs(exact - roundedInt) < 0.05) {
+    return String(Math.max(1, roundedInt));
+  }
+  const str = exact.toFixed(1);
+  return lang === 'en' ? str : str.replace('.', ',');
+}
+
+export function canQueueResearch(faction: Faction, id: SparkId): boolean {
+  const def = SPARK_MAP[id];
+  if (!def) return false;
+  return def.era <= faction.era && !faction.sparks.includes(id);
+}
+
 export function canUnlockSpark(faction: Faction, id: SparkId): boolean {
   const def = SPARK_MAP[id];
   if (!def) return false;
   return def.era <= faction.era
     && !faction.sparks.includes(id)
     && getMissingTechPrerequisites(faction, id).length === 0
-    && faction.lore >= getSparkCost(faction, id);
+    && faction.lore >= getTechRemainingLore(faction, id);
 }
 
-/** Transitive prerequisites, oldest first. Used by the AI and legacy-save repair. */
+/** Transitive prerequisites, oldest first. Used by research queue pathing, AI, and legacy-save repair. */
 export function getTechPrerequisiteChain(id: SparkId): SparkId[] {
   const ordered: SparkId[] = [];
   const visiting = new Set<SparkId>();
@@ -107,7 +157,9 @@ export function getTechPrerequisiteChain(id: SparkId): SparkId[] {
   return ordered.filter((tech) => tech !== id);
 }
 
-/** Keep saves from before prerequisites valid by restoring the missing links. */
+export const MAX_RESEARCH_QUEUE = 10;
+
+/** Keep saves from before prerequisites valid by restoring missing links and cleaning research queue. */
 export function normalizeResearch(faction: Faction): void {
   faction.sparks = faction.sparks.filter((id) => Boolean(SPARK_MAP[id]));
   const owned = new Set(faction.sparks);
@@ -123,10 +175,57 @@ export function normalizeResearch(faction: Faction): void {
     }
   };
   for (const id of [...faction.sparks]) add(id);
+
+  if (!faction.researchProgress || typeof faction.researchProgress !== 'object') {
+    faction.researchProgress = {};
+  }
+  for (const k of Object.keys(faction.researchProgress) as SparkId[]) {
+    if (!SPARK_MAP[k] || owned.has(k)) {
+      delete faction.researchProgress[k];
+    }
+  }
+
+  const rawQueue = Array.isArray(faction.researchQueue) ? faction.researchQueue : [];
+  const seen = new Set<SparkId>();
+  const cleanedQueue: SparkId[] = [];
+  for (const id of rawQueue) {
+    if (!SPARK_MAP[id] || owned.has(id) || seen.has(id) || SPARK_MAP[id].era > faction.era) continue;
+    seen.add(id);
+    cleanedQueue.push(id);
+  }
+  faction.researchQueue = cleanedQueue.slice(0, MAX_RESEARCH_QUEUE);
+
+  let active = faction.activeResearch ?? null;
+  if (
+    active &&
+    (!SPARK_MAP[active] || owned.has(active) || SPARK_MAP[active].era > faction.era || getMissingTechPrerequisites(faction, active).length > 0)
+  ) {
+    active = null;
+  }
+  if (active) {
+    faction.researchQueue = faction.researchQueue.filter((q) => q !== active);
+  } else {
+    const idx = faction.researchQueue.findIndex((q) => getMissingTechPrerequisites(faction, q).length === 0);
+    if (idx >= 0) {
+      active = faction.researchQueue.splice(idx, 1)[0];
+    }
+  }
+  faction.activeResearch = active;
 }
 
 export function getGoldPrice(faction: Faction, base: number | undefined) {
   return base && faction.sparks.includes('coinage') ? Math.round(base * 0.8) : base;
+}
+
+function getUnitBaseMaxHp(faction: Faction, type: UnitType): number {
+  const def = getEffectiveUnitDef(faction.presetId, type);
+  return def.maxHp + (!def.isCivilian && faction.sparks.includes('leather_armor') ? 15 : 0);
+}
+
+function getUnitStartingCharges(faction: Faction, type: UnitType): number {
+  const def = getEffectiveUnitDef(faction.presetId, type);
+  if (type !== 'artisan') return def.charges ?? 0;
+  return (def.charges ?? 0) + (faction.sparks.includes('carpentry') ? 1 : 0) + (faction.sparks.includes('guilds') ? 1 : 0);
 }
 
 function getMaxMoves(faction: Faction, type: UnitType): number {
@@ -134,6 +233,7 @@ function getMaxMoves(faction: Faction, type: UnitType): number {
   let moves = def.moves;
   if (type === 'caravan' && faction.sparks.includes('wheel')) moves++;
   if (def.canFound && faction.sparks.includes('hideworking')) moves++;
+  if (!def.isCivilian && faction.sparks.includes('tactics')) moves++;
   return moves;
 }
 
@@ -161,6 +261,7 @@ export function getTileYields(tile: Tile, faction?: Faction): Yields {
       break;
     case 'mountain':
       y.lore = 1;
+      if (faction?.sparks.includes('star_lore')) y.lore += 1;
       break;
     default:
       break;
@@ -173,6 +274,7 @@ export function getTileYields(tile: Tile, faction?: Faction): Yields {
   switch (tile.resource) {
     case 'berries':
       y.food += 2;
+      if (faction?.sparks.includes('herbalism')) y.food += 1;
       break;
     case 'wheat':
       y.food += 2;
@@ -206,6 +308,10 @@ export function getTileYields(tile: Tile, faction?: Faction): Yields {
       if (tile.hasRiver) y.food += 1;
       if (faction?.sparks.includes('irrigation')) y.food += 2;
       if (faction?.sparks.includes('calendar')) y.prod += 1;
+      if (faction?.sparks.includes('agronomy')) {
+        y.food += 1;
+        y.prod += 1;
+      }
       break;
     case 'pasture':
       y.food += 1;
@@ -214,10 +320,15 @@ export function getTileYields(tile: Tile, faction?: Faction): Yields {
         y.prod += 1;
         y.gold += 2;
       }
+      if (faction?.sparks.includes('agronomy')) {
+        y.food += 1;
+        y.prod += 1;
+      }
       break;
     case 'quarry':
       y.prod += 2;
       y.gold += 1;
+      if (faction?.sparks.includes('wheel')) y.prod += 1;
       break;
     case 'lumber':
       y.prod += 2;
@@ -600,8 +711,8 @@ export function getSettlementYields(state: GameState, s: Settlement): Yields {
   const y: Yields = {
     food: 2 + (s.isCapital && f.presetId === 'sylvanii' ? 1 : 0) + (f.sparks.includes('grain') ? 1 : 0),
     prod: 2 + f.era + (f.presetId === 'ferran' ? 1 : 0),
-    lore: 1 + (s.isCapital ? 1 : 0) + Math.floor(s.pop * 0.35),
-    gold: f.era >= 2 ? 2 : f.era === 1 ? 1 : 0,
+    lore: 1 + (s.isCapital ? 1 : 0) + (s.isCapital && f.sparks.includes('oral_tradition') ? 1 : 0) + Math.floor(s.pop * 0.35),
+    gold: (f.era >= 2 ? 2 : f.era === 1 ? 1 : 0) + (f.sparks.includes('law_codes') ? 2 : 0),
   };
 
   // Work up to N selected owned non-center tiles (1 per settlement pop)
@@ -637,6 +748,23 @@ export function getSettlementYields(state: GameState, s: Settlement): Yields {
     y.prod += syn.prod ?? 0;
     y.lore += syn.lore ?? 0;
     y.gold += syn.gold ?? 0;
+  }
+
+  // Technology-driven settlement infrastructure bonuses
+  if (f.sparks.includes('kiln_glaze') && (s.buildings.includes('granary') || s.buildings.includes('kiln'))) {
+    y.food += 1;
+    y.prod += 1;
+  }
+  if (f.sparks.includes('fermentation') && (s.buildings.includes('granary') || s.buildings.includes('kraal'))) {
+    y.food += 1;
+    y.gold += 1;
+  }
+  if (f.sparks.includes('guilds') && s.buildings.length >= 2) {
+    y.prod += 2;
+    y.gold += 2;
+  }
+  if (f.sparks.includes('mathematics') && (s.buildings.includes('tablet_house') || s.buildings.includes('academy'))) {
+    y.lore += 2;
   }
 
   // Connected Trade Routes
@@ -695,18 +823,19 @@ export function getFactionIncome(state: GameState, fid: FactionId): Yields {
     total.lore += sy.lore;
     total.gold += sy.gold;
   }
-  // Active diplomatic trade pacts
+  // Active diplomatic trade pacts (+diplomacy_lore synergy)
+  const dipLoreBonus = f.sparks.includes('diplomacy_lore') ? 2 : 0;
   if (fid === 'player') {
     for (const rid of ['rival_1', 'rival_2'] as FactionId[]) {
       const rf = state.factions[rid];
       if (!rf.eliminated && rf.diplomacy === 'trade') {
-        total.lore += 2;
-        total.gold += 3;
+        total.lore += 2 + dipLoreBonus;
+        total.gold += 3 + dipLoreBonus;
       }
     }
   } else if (f.diplomacy === 'trade' && !f.eliminated) {
-    total.lore += 2;
-    total.gold += 3;
+    total.lore += 2 + dipLoreBonus;
+    total.gold += 3 + dipLoreBonus;
   }
   return total;
 }
@@ -722,7 +851,16 @@ export function getUnitCombatStrength(state: GameState, unit: Unit, ranged = fal
     if (f.sparks.includes('flint') && (unit.type === 'hunter' || unit.type === 'forager')) {
       str += 4;
     }
+    if (f.sparks.includes('bow') && unit.type === 'hunter') {
+      str += 3;
+    }
+    if (f.sparks.includes('bow') && unit.type === 'archer' && ranged) {
+      str += 4;
+    }
     if (f.sparks.includes('iron_craft') && !def.isCivilian) {
+      str += 4;
+    }
+    if (f.sparks.includes('swordsmithing') && (unit.type === 'spearman' || unit.type === 'legionary')) {
       str += 5;
     }
   }
@@ -803,9 +941,14 @@ export function computeScore(state: GameState, fid: FactionId): ScoreBreakdown {
   const totalPop = mySettlements.reduce((sum, s) => sum + s.pop, 0);
   const settlements = mySettlements.length * 45 + totalPop * 26;
 
+  const kilnGlazeBonus = f.sparks.includes('kiln_glaze')
+    ? mySettlements.filter((s) => s.buildings.includes('granary') || s.buildings.includes('kiln')).length * 15
+    : 0;
   const eraAndSparks = f.era * 115 + f.sparks.length * 32
     + (f.sparks.includes('philosophy') ? 150 : 0)
-    + (f.sparks.includes('theatre') ? mySettlements.length * 35 : 0);
+    + (f.sparks.includes('tactics') ? 100 : 0)
+    + (f.sparks.includes('theatre') ? mySettlements.length * 35 : 0)
+    + kilnGlazeBonus;
 
   let ownedCount = 0;
   let improvedCount = 0;
@@ -866,6 +1009,15 @@ function grantEureka(
       fx?.onBurst?.(coord, 'sparkle');
     }
   }
+  // Civ 6 rule: if this Eureka lowers the cost of the active tech below accumulated progress, complete it right away!
+  if (
+    f.activeResearch === sparkId &&
+    getTechRemainingLore(f, sparkId) <= 0 &&
+    getMissingTechPrerequisites(f, sparkId).length === 0 &&
+    SPARK_MAP[sparkId].era <= f.era
+  ) {
+    applySciencePoints(state, fid, 0, lang, fx);
+  }
 }
 
 export function evaluateEurekas(state: GameState, fid: FactionId, lang: Language, fx?: VisualEffectsBus, coord?: HexCoord): void {
@@ -873,36 +1025,60 @@ export function evaluateEurekas(state: GameState, fid: FactionId, lang: Language
   const f = state.factions[fid];
   const st = f.stats;
   const myCities = state.settlements.filter((s) => s.ownerId === fid);
+  const myUnits = state.units.filter((u) => u.ownerId === fid);
   const maxPop = myCities.reduce((m, s) => Math.max(m, s.pop), 0);
   const hasBuilding = (id: BuildingId) => myCities.some((city) => city.buildings.includes(id));
   const territory = state.tileKeys.map((key) => state.tiles[key]).filter((tile) => tile.ownerId === fid);
+  const anyTradePact = (['rival_1', 'rival_2'] as FactionId[]).some((rid) => state.factions[rid].diplomacy === 'trade');
+  const combatUnitClasses = (['spearman', 'archer', 'legionary', 'catapult'] as UnitType[]).filter((ut) =>
+    myUnits.some((u) => u.type === ut)
+  ).length;
 
-  // Derive milestones from existing saves as well as new actions. Discounts
-  // earned ahead of their era stay in the codex without triggering early popups.
   const earned: Record<SparkId, boolean> = {
+    // Craft, Wheel & Commerce
     fire: st.forageCount + st.huntCount >= 2,
     basketry: st.forageCount >= 4,
+    carpentry: territory.some((t) => t.improvement === 'lumber'),
+    wheel: st.tilesMoved >= 18,
+    pottery: st.farmsBuilt >= 1,
+    kiln_glaze: hasBuilding('granary') || hasBuilding('kiln'),
+    sailing: territory.filter((t) => t.terrain === 'coast').length >= 2,
+    weights: st.routesCreated >= 1,
+    coinage: f.gold >= 150,
+    guilds: myCities.some((c) => c.buildings.length >= 3) || st.routesCreated >= 2,
+    // Hunting, Arms & Fortification
     tracking: st.tilesMoved >= 6,
     flint: st.visitedStoneOrHill,
-    hideworking: hasBuilding('drying_rack'),
-    grain: st.foragedRiverOrPlains,
-    pottery: st.farmsBuilt >= 1,
-    irrigation: st.farmsBuilt >= 2,
-    husbandry: territory.some((t) => t.improvement === 'pasture'),
-    megaliths: maxPop >= 3 || st.relicsClaimed >= 1,
-    carpentry: territory.some((t) => t.improvement === 'lumber'),
+    bow: st.huntCount >= 1 || st.forageCount >= 5,
+    leather_armor: hasBuilding('drying_rack') || hasBuilding('smoke_lodge'),
     bronze_work: st.quarriesBuilt >= 1,
-    wheel: st.tilesMoved >= 18,
-    sailing: territory.filter((t) => t.terrain === 'coast').length >= 2,
-    calendar: maxPop >= 5,
-    writing: st.metRival || hasBuilding('megalith'),
-    weights: st.routesCreated >= 1,
     masonry: myCities.length >= 2 || st.routesCreated >= 1,
     iron_craft: st.combatWins >= 3,
-    coinage: f.gold >= 150,
-    watermill: hasBuilding('aqueduct'),
+    swordsmithing: st.combatWins >= 4,
     architecture: maxPop >= 6,
+    tactics: st.combatWins >= 5 || combatUnitClasses >= 2,
+    // Agriculture, Nature & Water
+    hideworking: hasBuilding('drying_rack'),
+    herbalism: territory.some((t) => t.resource === 'berries') || st.forageCount >= 3,
+    grain: st.foragedRiverOrPlains,
+    husbandry: territory.some((t) => t.improvement === 'pasture'),
+    irrigation: st.farmsBuilt >= 2,
+    calendar: maxPop >= 5,
+    fermentation: hasBuilding('kraal') || st.farmsBuilt >= 2,
+    watermill: hasBuilding('aqueduct'),
+    agronomy: st.farmsBuilt >= 3,
+    // Culture, Writing & Knowledge
+    oral_tradition: hasBuilding('totem') || st.forageCount >= 1,
+    star_lore:
+      st.tilesMoved >= 5 ||
+      territory.some((t) => t.terrain === 'mountain') ||
+      myCities.some((c) => getNeighbors(c.q, c.r).some((n) => state.tiles[hexKey(n.q, n.r)]?.terrain === 'mountain')),
+    megaliths: maxPop >= 3 || st.relicsClaimed >= 1,
+    writing: st.metRival || hasBuilding('megalith'),
+    law_codes: myCities.length >= 2 || maxPop >= 4,
+    diplomacy_lore: (st.metRival && anyTradePact) || st.routesCreated >= 1,
     theatre: hasBuilding('academy'),
+    mathematics: hasBuilding('tablet_house') || hasBuilding('academy'),
     philosophy: st.wondersBuilt >= 1 || f.sparks.length >= 8,
   };
   for (const { id } of SPARKS) {
@@ -943,7 +1119,7 @@ function claimRelicIfPresent(state: GameState, unit: Unit, lang: Language, fx?: 
   const L = LOCALES[lang];
   if (roll === 0) {
     const gain = 6 + f.era * 5;
-    f.lore += gain;
+    applySciencePoints(state, unit.ownerId, gain, lang, fx);
     if (unit.ownerId === 'player') {
       fx?.onFloat?.(unit, `+${gain} ✦`, '#a9d6ff', 1.2);
       fx?.onToast?.(fmt(L.toastRelicLore, gain), 'gold');
@@ -952,7 +1128,7 @@ function claimRelicIfPresent(state: GameState, unit: Unit, lang: Language, fx?: 
     const gain = 11 + f.era * 5;
     const cap = state.settlements.find((s) => s.ownerId === unit.ownerId);
     if (cap) cap.foodStored += gain;
-    else f.lore += 6;
+    else applySciencePoints(state, unit.ownerId, 6, lang, fx);
     if (unit.ownerId === 'player') {
       fx?.onFloat?.(unit, `+${gain} 🌾`, '#9ef08a', 1.2);
       fx?.onToast?.(fmt(L.toastRelicFood, gain), 'emerald');
@@ -1163,18 +1339,18 @@ export function attackUnit(
       if (target.type === 'wild_mammoth') {
         const cap = state.settlements.find((s) => s.ownerId === attacker.ownerId);
         if (cap) cap.foodStored += 12;
-        atkFaction.lore += 5;
+        applySciencePoints(state, attacker.ownerId, 5, lang, fx);
         if (attacker.ownerId === 'player') {
           fx?.onFloat?.(tCoord, '+12 🌾 +5 ✦', '#ffe066', 1.18);
           fx?.onToast?.(fmt(LOCALES[lang].toastMammothTrophy, 12, 5), 'gold');
           fx?.onBurst?.(tCoord, 'sparkle');
         }
       } else if (target.type === 'wolf') {
-        atkFaction.lore += 2;
+        applySciencePoints(state, attacker.ownerId, 2, lang, fx);
         if (attacker.ownerId === 'player') fx?.onFloat?.(tCoord, '+2 ✦', '#a9d6ff', 1.0);
       } else if (target.type === 'raider') {
         atkFaction.gold += 22;
-        atkFaction.lore += 3;
+        applySciencePoints(state, attacker.ownerId, 3, lang, fx);
         if (attacker.ownerId === 'player') fx?.onFloat?.(tCoord, '+22 ● +3 ✦', '#ffe066', 1.05);
       }
     }
@@ -1364,7 +1540,7 @@ export function performForage(state: GameState, unitId: string, lang: Language, 
     .filter((s) => s.ownerId === unit.ownerId)
     .sort((a, b) => hexDist(a, unit) - hexDist(b, unit))[0];
   if (nearest) nearest.foodStored += foodGain;
-  f.lore += loreGain;
+  applySciencePoints(state, unit.ownerId, loreGain, lang, fx);
 
   tile.richness = Math.max(15, tile.richness - (hasBaskets ? 22 : 34));
   tile.popAnim = performance.now();
@@ -1820,7 +1996,12 @@ export function fireCityStrike(state: GameState, settlementId: string, lang: Lan
   for (const bId of city.buildings) {
     buildingStrikeBonus += getTribeBuildingMod(f.presetId, bId)?.cityStrikeBonus ?? 0;
   }
-  const dmg = 16 + f.era * 7 + (city.buildings.includes('wonder_citadel') ? 10 : 0) + buildingStrikeBonus;
+  const dmg =
+    16 +
+    f.era * 7 +
+    (city.buildings.includes('wonder_citadel') ? 10 : 0) +
+    (f.sparks.includes('tactics') ? 5 : 0) +
+    buildingStrikeBonus;
   city.canStrike = false;
   target.hp -= dmg;
   const visible = city.ownerId === 'player' || state.tiles[hexKey(target.q, target.r)]?.vis === 2;
@@ -2095,8 +2276,8 @@ function spawnUnitNear(state: GameState, s: Settlement, uType: UnitType): Unit {
       return isPassableLand(t) && !state.units.some((u) => u.q === c.q && u.r === c.r);
     }) ?? { q: s.q, r: s.r };
   const f = state.factions[s.ownerId];
-  const def = getEffectiveUnitDef(f.presetId, uType);
   const moves = getMaxMoves(f, uType);
+  const maxHp = getUnitBaseMaxHp(f, uType);
 
   const u: Unit = {
     id: allocId(state, 'unit'),
@@ -2104,15 +2285,15 @@ function spawnUnitNear(state: GameState, s: Settlement, uType: UnitType): Unit {
     ownerId: s.ownerId,
     q: spot.q,
     r: spot.r,
-    hp: def.maxHp,
-    maxHp: def.maxHp,
+    hp: maxHp,
+    maxHp,
     moves,
     maxMoves: moves,
     xp: 0,
     level: 1,
     fortified: false,
     autoExplore: false,
-    charges: (def.charges ?? 0) + (uType === 'artisan' && f.sparks.includes('carpentry') ? 1 : 0),
+    charges: getUnitStartingCharges(f, uType),
     acted: false,
     facing: 1,
   };
@@ -2246,36 +2427,61 @@ export function buyWithGold(
   return true;
 }
 
-export function unlockSpark(
+function completeSparkDiscovery(
   state: GameState,
   fid: FactionId,
   sparkId: SparkId,
   lang: Language,
   fx?: VisualEffectsBus
-): boolean {
+): void {
   const f = state.factions[fid];
-  if (!canUnlockSpark(f, sparkId)) {
-    if (fid === 'player') fx?.onSfx?.('error');
-    return false;
+  if (f.sparks.includes(sparkId)) return;
+  f.sparks.push(sparkId);
+  if (f.researchProgress) delete f.researchProgress[sparkId];
+  if (f.activeResearch === sparkId) f.activeResearch = null;
+  if (Array.isArray(f.researchQueue)) {
+    f.researchQueue = f.researchQueue.filter((q) => q !== sparkId);
   }
 
-  f.lore -= getSparkCost(f, sparkId);
-  f.sparks.push(sparkId);
-
   // Instant passive touches
-  if (sparkId === 'masonry') {
+  if (sparkId === 'masonry' || sparkId === 'leather_armor' || sparkId === 'law_codes') {
+    const cityHpBonus = sparkId === 'masonry' ? 30 : sparkId === 'law_codes' ? 15 : 10;
     for (const s of state.settlements) {
       if (s.ownerId === fid) {
-        s.maxHp += 30;
-        s.hp += 30;
+        s.maxHp += cityHpBonus;
+        s.hp += cityHpBonus;
       }
     }
   }
-  if (sparkId === 'carpentry' || sparkId === 'hideworking' || sparkId === 'wheel') {
+  if (sparkId === 'diplomacy_lore') {
+    for (const rid of ['rival_1', 'rival_2'] as FactionId[]) {
+      const rf = state.factions[rid];
+      if (!rf.eliminated && rf.diplomacy !== 'unmet') {
+        rf.relation = Math.min(100, rf.relation + 15);
+      }
+    }
+  }
+  if (
+    sparkId === 'carpentry' ||
+    sparkId === 'guilds' ||
+    sparkId === 'hideworking' ||
+    sparkId === 'wheel' ||
+    sparkId === 'leather_armor' ||
+    sparkId === 'tactics'
+  ) {
     for (const u of state.units) {
       if (u.ownerId !== fid) continue;
-      if (sparkId === 'carpentry' && u.type === 'artisan') u.charges++;
-      if ((sparkId === 'hideworking' && UNITS[u.type].canFound) || (sparkId === 'wheel' && u.type === 'caravan')) {
+      if ((sparkId === 'carpentry' || sparkId === 'guilds') && u.type === 'artisan') u.charges++;
+      const def = getEffectiveUnitDef(f.presetId, u.type);
+      if (sparkId === 'leather_armor' && !def.isCivilian) {
+        u.maxHp += 15;
+        u.hp += 15;
+      }
+      if (
+        (sparkId === 'hideworking' && def.canFound) ||
+        (sparkId === 'wheel' && u.type === 'caravan') ||
+        (sparkId === 'tactics' && !def.isCivilian)
+      ) {
         const max = getMaxMoves(f, u.type);
         if (u.moves > 0) u.moves += max - u.maxMoves;
         u.maxMoves = max;
@@ -2296,6 +2502,180 @@ export function unlockSpark(
   }
   evaluateEurekas(state, fid, lang, fx, cap);
   checkVictoryOrDefeat(state, lang, fx);
+}
+
+export function applySciencePoints(
+  state: GameState,
+  fid: FactionId,
+  amount: number,
+  lang: Language,
+  fx?: VisualEffectsBus
+): SparkId[] {
+  const f = state.factions[fid];
+  if (!f || f.eliminated || fid === 'wild') return [];
+  normalizeResearch(f);
+  f.researchProgress ??= {};
+  let pool = Math.max(0, (f.lore || 0) + Math.max(0, amount));
+  f.lore = 0;
+
+  const unlocked: SparkId[] = [];
+  let guard = 0;
+  while (guard < 40) {
+    guard++;
+    normalizeResearch(f);
+    const active = f.activeResearch;
+    if (!active) break;
+    const needed = getTechRemainingLore(f, active);
+    if (needed <= 0) {
+      completeSparkDiscovery(state, fid, active, lang, fx);
+      unlocked.push(active);
+      continue;
+    }
+    if (pool <= 0) break;
+    if (pool >= needed) {
+      f.researchProgress[active] = getSparkCost(f, active);
+      pool -= needed;
+      completeSparkDiscovery(state, fid, active, lang, fx);
+      unlocked.push(active);
+    } else {
+      f.researchProgress[active] = (f.researchProgress[active] ?? 0) + pool;
+      pool = 0;
+    }
+  }
+
+  // Only buffer unspent science while no research project is active
+  if (pool > 0) {
+    f.lore = pool;
+  }
+  return unlocked;
+}
+
+export function setActiveResearch(
+  state: GameState,
+  fid: FactionId,
+  sparkId: SparkId,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!f || !canQueueResearch(f, sparkId)) {
+    if (fid === 'player') fx?.onSfx?.('error');
+    return false;
+  }
+  const chain = getTechPrerequisiteChain(sparkId).filter((req) => !f.sparks.includes(req));
+  const fullPath = [...chain, sparkId];
+  if (fullPath.some((id) => SPARK_MAP[id].era > f.era)) {
+    if (fid === 'player') fx?.onSfx?.('error');
+    return false;
+  }
+  const tail = (f.researchQueue ?? []).filter((id) => !fullPath.includes(id));
+  f.activeResearch = fullPath[0];
+  f.researchQueue = [...fullPath.slice(1), ...tail].slice(0, MAX_RESEARCH_QUEUE);
+  if (fid === 'player') fx?.onSfx?.('select');
+  applySciencePoints(state, fid, 0, lang, fx);
+  return true;
+}
+
+export function enqueueResearch(
+  state: GameState,
+  fid: FactionId,
+  sparkId: SparkId,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!f || !canQueueResearch(f, sparkId)) return false;
+  normalizeResearch(f);
+  const existing = new Set<SparkId>([...(f.sparks ?? []), ...(f.activeResearch ? [f.activeResearch] : []), ...(f.researchQueue ?? [])]);
+  if (existing.has(sparkId)) return false;
+
+  const missingChain = getTechPrerequisiteChain(sparkId).filter((req) => !existing.has(req));
+  const additions = [...missingChain, sparkId];
+  if (additions.some((id) => SPARK_MAP[id].era > f.era)) {
+    if (fid === 'player') fx?.onSfx?.('error');
+    return false;
+  }
+  if (!f.activeResearch) {
+    f.activeResearch = additions[0];
+    f.researchQueue = additions.slice(1, MAX_RESEARCH_QUEUE + 1);
+  } else {
+    const combined = [...(f.researchQueue ?? []), ...additions];
+    if (combined.length > MAX_RESEARCH_QUEUE) return false;
+    f.researchQueue = combined;
+  }
+  if (fid === 'player') fx?.onSfx?.('click');
+  applySciencePoints(state, fid, 0, lang, fx);
+  return true;
+}
+
+export function removeQueuedResearch(
+  state: GameState,
+  fid: FactionId,
+  index: number,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!f) return false;
+  normalizeResearch(f);
+  if (index === -1) {
+    // Cancel active and promote first valid item from queue
+    if (!f.activeResearch) return false;
+    const removed = f.activeResearch;
+    f.activeResearch = null;
+    f.researchQueue = (f.researchQueue ?? []).filter((id) => !getTechPrerequisiteChain(id).includes(removed));
+    normalizeResearch(f);
+    if (fid === 'player') fx?.onSfx?.('click');
+    return true;
+  }
+  const queue = f.researchQueue ?? [];
+  if (index < 0 || index >= queue.length) return false;
+  const removed = queue[index];
+  f.researchQueue = queue.filter((id, i) => i !== index && !getTechPrerequisiteChain(id).includes(removed));
+  if (fid === 'player') fx?.onSfx?.('click');
+  return true;
+}
+
+export function moveQueuedResearch(
+  state: GameState,
+  fid: FactionId,
+  index: number,
+  delta: -1 | 1,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!f || !Array.isArray(f.researchQueue)) return false;
+  const target = index + delta;
+  if (index < 0 || index >= f.researchQueue.length || target < 0 || target >= f.researchQueue.length) return false;
+  const copy = [...f.researchQueue];
+  const [moved] = copy.splice(index, 1);
+  copy.splice(target, 0, moved);
+  // Ensure every item appears after all of its unowned prerequisites
+  const resolved = new Set<SparkId>([...f.sparks, ...(f.activeResearch ? [f.activeResearch] : [])]);
+  for (const id of copy) {
+    if (getTechPrerequisites(id).some((req) => !resolved.has(req))) {
+      return false;
+    }
+    resolved.add(id);
+  }
+  f.researchQueue = copy;
+  if (fid === 'player') fx?.onSfx?.('click');
+  return true;
+}
+
+export function unlockSpark(
+  state: GameState,
+  fid: FactionId,
+  sparkId: SparkId,
+  lang: Language,
+  fx?: VisualEffectsBus
+): boolean {
+  const f = state.factions[fid];
+  if (!canUnlockSpark(f, sparkId)) {
+    if (fid === 'player') fx?.onSfx?.('error');
+    return false;
+  }
+  f.lore -= getTechRemainingLore(f, sparkId);
+  completeSparkDiscovery(state, fid, sparkId, lang, fx);
   return true;
 }
 
@@ -2374,7 +2754,11 @@ export function getSettlementCulturePerTurn(state: GameState, s: Settlement): nu
   for (const bId of s.buildings) {
     buildingCultureBonus += getTribeBuildingMod(f.presetId, bId)?.culturePerTurnBonus ?? 0;
   }
-  return Math.max(2, sy.lore) + (f.sparks.includes('theatre') ? 3 : 0) + buildingCultureBonus;
+  const techCulture =
+    (f.sparks.includes('theatre') ? 3 : 0) +
+    (f.sparks.includes('oral_tradition') && s.buildings.includes('totem') ? 1 : 0) +
+    (f.sparks.includes('law_codes') ? 1 : 0);
+  return Math.max(2, sy.lore) + techCulture + buildingCultureBonus;
 }
 
 export function pickNextBorderCandidate(state: GameState, s: Settlement): Tile | null {
@@ -2512,8 +2896,8 @@ function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language,
   if (f.giftCooldown > 0) f.giftCooldown--;
 
   const income = getFactionIncome(state, fid);
-  f.lore += income.lore;
   f.gold += income.gold;
+  applySciencePoints(state, fid, income.lore, lang, fx);
 
   const L = LOCALES[lang];
 
@@ -2581,12 +2965,10 @@ function runFactionTurnEconomy(state: GameState, fid: FactionId, lang: Language,
     // Production progress
     if (s.producing) {
       let prodGain = sy.prod;
-      if (
-        s.producing.kind === 'building' &&
-        BUILDINGS[s.producing.id as BuildingId].isWonder &&
-        f.sparks.includes('architecture')
-      ) {
-        prodGain = Math.ceil(prodGain * 1.15);
+      if (s.producing.kind === 'building' && BUILDINGS[s.producing.id as BuildingId].isWonder) {
+        const wonderMult =
+          1 + (f.sparks.includes('architecture') ? 0.15 : 0) + (f.sparks.includes('mathematics') ? 0.15 : 0);
+        if (wonderMult > 1) prodGain = Math.ceil(prodGain * wonderMult);
       }
       s.producing.progress += prodGain;
       if (s.producing.progress >= s.producing.cost) {
@@ -2618,33 +3000,43 @@ function runRivalAI(state: GameState, fid: FactionId, lang: Language, fx?: Visua
   const f = state.factions[fid];
   if (f.eliminated) return;
 
-  // Dependencies are part of the whole research model: the AI cannot skip a
-  // prerequisite branch, but it may backfill old discoveries needed by a
-  // modern technology. It also reserves lore for the era catalyst.
+  // Dependencies are part of the whole research model: the AI picks a valid
+  // per-turn research queue prioritizing missing era catalysts and branches.
   evaluateEurekas(state, fid, lang);
-  const era = ERAS[f.era];
-  const researched = f.sparks.filter((id) => SPARK_MAP[id].era === f.era).length;
-  const catalyst = era.catalystSpark;
-  const catalystOwned = !catalyst || f.sparks.includes(catalyst);
-  const needed = researched < era.sparksRequiredToAdvance;
-  const catalystPath = catalyst && !catalystOwned
-    ? getTechPrerequisiteChain(catalyst).filter((id) => !f.sparks.includes(id))
-    : [];
-  const available = SPARKS.filter((tech) => canUnlockSpark(f, tech.id));
-  const priority = (tech: SparkDef) => {
-    if (catalystPath.includes(tech.id)) return 0;
-    if (tech.id === catalyst) return 1;
-    if (needed && tech.era === f.era) return 2;
-    if (tech.era < f.era) return 3;
-    return 4;
-  };
-  const next = [...available].sort(
-    (a, b) => priority(a) - priority(b)
-      || Number(b.isCatalyst ?? false) - Number(a.isCatalyst ?? false)
-      || Number(f.eurekas.includes(b.id)) - Number(f.eurekas.includes(a.id))
-      || a.cost - b.cost
-  )[0];
-  if (next) unlockSpark(state, fid, next.id, lang, fx);
+  normalizeResearch(f);
+  if (!f.activeResearch) {
+    const era = ERAS[f.era];
+    const researched = f.sparks.filter((id) => SPARK_MAP[id].era === f.era).length;
+    const catalyst = era.catalystSpark;
+    const catalystOwned = !catalyst || f.sparks.includes(catalyst);
+    const needed = researched < era.sparksRequiredToAdvance;
+    const catalystPath =
+      catalyst && !catalystOwned
+        ? getTechPrerequisiteChain(catalyst).filter((id) => !f.sparks.includes(id))
+        : [];
+    const available = SPARKS.filter(
+      (tech) => canQueueResearch(f, tech.id) && getMissingTechPrerequisites(f, tech.id).length === 0
+    );
+    const priority = (tech: SparkDef) => {
+      if (catalystPath.includes(tech.id)) return 0;
+      if (tech.id === catalyst) return 1;
+      if (needed && tech.era === f.era) return 2;
+      if (tech.era < f.era) return 3;
+      return 4;
+    };
+    const next = [...available].sort(
+      (a, b) =>
+        priority(a) - priority(b) ||
+        Number(b.isCatalyst ?? false) - Number(a.isCatalyst ?? false) ||
+        Number(f.eurekas.includes(b.id)) - Number(f.eurekas.includes(a.id)) ||
+        a.cost - b.cost
+    )[0];
+    if (next) {
+      setActiveResearch(state, fid, next.id, lang, fx);
+    }
+  } else if (f.lore > 0) {
+    applySciencePoints(state, fid, 0, lang, fx);
+  }
   if (canAdvanceEra(f)) {
     advanceEra(state, fid, lang, fx);
   }
@@ -2969,16 +3361,24 @@ export function endTurn(state: GameState, lang: Language, fx?: VisualEffectsBus)
   state.turn++;
   fx?.onSfx?.(state.factions.player.era >= 2 ? 'turn_late' : 'turn_early');
 
-  // Refresh & gently heal player units
+  // Refresh & gently heal player units (+herbalism field medicine)
+  const herbalismBonus = state.factions.player.sparks.includes('herbalism') ? 6 : 0;
   for (const u of state.units) {
     if (u.ownerId !== 'player') continue;
-    if (u.fortified && u.hp < u.maxHp) {
+    if (u.hp < u.maxHp) {
       const t = state.tiles[hexKey(u.q, u.r)];
-      const heal = t?.ownerId === 'player' ? 18 : 11;
-      u.hp = Math.min(u.maxHp, u.hp + heal);
-      fx?.onFloat?.(u, `+${heal}`, '#7ef296', 0.9);
-    } else if (!u.acted && u.hp < u.maxHp && state.tiles[hexKey(u.q, u.r)]?.ownerId === 'player') {
-      u.hp = Math.min(u.maxHp, u.hp + 8);
+      let heal = 0;
+      if (u.fortified) {
+        heal = (t?.ownerId === 'player' ? 18 : 11) + herbalismBonus;
+      } else if (!u.acted && t?.ownerId === 'player') {
+        heal = 8 + herbalismBonus;
+      } else if (herbalismBonus > 0) {
+        heal = herbalismBonus;
+      }
+      if (heal > 0) {
+        u.hp = Math.min(u.maxHp, u.hp + heal);
+        fx?.onFloat?.(u, `+${heal}`, '#7ef296', 0.9);
+      }
     }
     u.moves = u.maxMoves;
     u.acted = false;

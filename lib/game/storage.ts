@@ -146,6 +146,11 @@ export function migrateGameState(state: GameState): GameState {
     if (f && legacyNameMap[f.name]) {
       f.name = legacyNameMap[f.name];
     }
+    if (f) {
+      if (f.activeResearch === undefined) f.activeResearch = null;
+      if (!Array.isArray(f.researchQueue)) f.researchQueue = [];
+      if (!f.researchProgress || typeof f.researchProgress !== 'object') f.researchProgress = {};
+    }
   }
   const passable = (t: GameState['tiles'][string] | undefined) =>
     Boolean(t && t.terrain !== 'water' && t.terrain !== 'coast' && t.terrain !== 'mountain');

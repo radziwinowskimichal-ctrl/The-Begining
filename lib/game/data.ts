@@ -4,6 +4,7 @@ import type {
   EraId,
   MapSizeId,
   SparkId,
+  TechBranchId,
   TribeBuildingMod,
   TribePresetId,
   TribeUnitMod,
@@ -119,44 +120,91 @@ export const ERAS: EraDef[] = [
   },
 ];
 
+export interface TechBranchDef {
+  id: TechBranchId;
+  accent: string;
+  tint: string;
+  order: number;
+}
+
+export const TECH_BRANCHES: TechBranchDef[] = [
+  { id: 'craft', accent: '#b86826', tint: 'rgba(201, 111, 50, 0.14)', order: 0 },
+  { id: 'military', accent: '#9e382e', tint: 'rgba(176, 56, 46, 0.13)', order: 1 },
+  { id: 'nature', accent: '#428549', tint: 'rgba(79, 156, 84, 0.13)', order: 2 },
+  { id: 'knowledge', accent: '#366399', tint: 'rgba(59, 110, 168, 0.13)', order: 3 },
+];
+
+export const TECH_BRANCH_MAP: Record<TechBranchId, TechBranchDef> = Object.fromEntries(
+  TECH_BRANCHES.map((b) => [b.id, b])
+) as Record<TechBranchId, TechBranchDef>;
+
 export interface SparkDef {
   id: SparkId;
+  branch: TechBranchId;
   era: EraId;
   cost: number;
   isCatalyst?: boolean;
   /** Every later technology must be reachable from an earlier discovery. */
   requires?: SparkId[];
+  /** Visual tier column (0..) and lane row (0..2) inside its thematic tree. */
+  col: number;
+  lane: number;
 }
 
 export const SPARKS: SparkDef[] = [
-  // Era 0 - Paleolithic (rooted knowledge branches)
-  { id: 'fire', era: 0, cost: 34 },
-  { id: 'basketry', era: 0, cost: 36, requires: ['fire'] },
-  { id: 'tracking', era: 0, cost: 38, requires: ['fire'] },
-  { id: 'flint', era: 0, cost: 40, requires: ['tracking'] },
-  { id: 'hideworking', era: 0, cost: 44, requires: ['basketry'] },
-  { id: 'grain', era: 0, cost: 50, isCatalyst: true, requires: ['basketry'] },
-  // Era 1 - Neolithic (farming, stone and animal branches)
-  { id: 'pottery', era: 1, cost: 74, requires: ['grain'] },
-  { id: 'irrigation', era: 1, cost: 78, requires: ['pottery'] },
-  { id: 'husbandry', era: 1, cost: 82, requires: ['hideworking'] },
-  { id: 'megaliths', era: 1, cost: 88, requires: ['flint'] },
-  { id: 'carpentry', era: 1, cost: 94, requires: ['husbandry'] },
-  { id: 'bronze_work', era: 1, cost: 108, isCatalyst: true, requires: ['pottery', 'megaliths'] },
-  // Era 2 - Bronze Age (trade, records and law)
-  { id: 'wheel', era: 2, cost: 155, requires: ['carpentry'] },
-  { id: 'sailing', era: 2, cost: 160, requires: ['wheel'] },
-  { id: 'calendar', era: 2, cost: 170, requires: ['irrigation'] },
-  { id: 'writing', era: 2, cost: 175, requires: ['megaliths'] },
-  { id: 'weights', era: 2, cost: 185, requires: ['writing'] },
-  { id: 'masonry', era: 2, cost: 205, isCatalyst: true, requires: ['bronze_work'] },
-  // Era 3 - Classical Age (iron, money, water, stone and drama)
-  { id: 'iron_craft', era: 3, cost: 260, requires: ['bronze_work'] },
-  { id: 'coinage', era: 3, cost: 270, requires: ['weights'] },
-  { id: 'watermill', era: 3, cost: 280, requires: ['irrigation', 'masonry'] },
-  { id: 'architecture', era: 3, cost: 295, requires: ['masonry'] },
-  { id: 'theatre', era: 3, cost: 310, requires: ['calendar'] },
-  { id: 'philosophy', era: 3, cost: 370, requires: ['theatre', 'coinage'] },
+  // =========================================================================
+  // 1. CRAFT, WHEEL & COMMERCE (10 techs) — includes Wheel -> Pottery branch
+  // =========================================================================
+  { id: 'fire', branch: 'craft', era: 0, cost: 28, col: 0, lane: 1 },
+  { id: 'basketry', branch: 'craft', era: 0, cost: 34, requires: ['fire'], col: 1, lane: 2 },
+  { id: 'carpentry', branch: 'craft', era: 1, cost: 56, requires: ['fire'], col: 1, lane: 0 },
+  { id: 'wheel', branch: 'craft', era: 1, cost: 66, requires: ['carpentry'], col: 2, lane: 0 },
+  { id: 'pottery', branch: 'craft', era: 1, cost: 72, requires: ['basketry', 'wheel'], col: 3, lane: 1 },
+  { id: 'sailing', branch: 'craft', era: 2, cost: 125, requires: ['wheel'], col: 4, lane: 0 },
+  { id: 'kiln_glaze', branch: 'craft', era: 2, cost: 115, requires: ['pottery'], col: 4, lane: 2 },
+  { id: 'weights', branch: 'craft', era: 2, cost: 140, requires: ['pottery', 'sailing'], col: 5, lane: 1 },
+  { id: 'coinage', branch: 'craft', era: 3, cost: 210, requires: ['weights'], col: 6, lane: 0 },
+  { id: 'guilds', branch: 'craft', era: 3, cost: 235, requires: ['kiln_glaze', 'weights'], col: 6, lane: 2 },
+
+  // =========================================================================
+  // 2. HUNTING, ARMS & FORTIFICATION (10 techs) — includes Bow -> ... -> Swordsmithing
+  // =========================================================================
+  { id: 'tracking', branch: 'military', era: 0, cost: 30, col: 0, lane: 1 },
+  { id: 'flint', branch: 'military', era: 0, cost: 36, requires: ['tracking'], col: 1, lane: 1 },
+  { id: 'bow', branch: 'military', era: 1, cost: 62, requires: ['flint'], col: 2, lane: 0 },
+  { id: 'leather_armor', branch: 'military', era: 1, cost: 68, requires: ['flint'], col: 2, lane: 2 },
+  { id: 'bronze_work', branch: 'military', era: 1, cost: 96, isCatalyst: true, requires: ['bow', 'leather_armor'], col: 3, lane: 1 },
+  { id: 'masonry', branch: 'military', era: 2, cost: 145, isCatalyst: true, requires: ['bronze_work'], col: 4, lane: 2 },
+  { id: 'iron_craft', branch: 'military', era: 3, cost: 195, requires: ['bronze_work'], col: 4, lane: 0 },
+  { id: 'swordsmithing', branch: 'military', era: 3, cost: 230, requires: ['iron_craft'], col: 5, lane: 0 },
+  { id: 'architecture', branch: 'military', era: 3, cost: 245, requires: ['masonry'], col: 5, lane: 2 },
+  { id: 'tactics', branch: 'military', era: 3, cost: 275, requires: ['swordsmithing', 'architecture'], col: 6, lane: 1 },
+
+  // =========================================================================
+  // 3. AGRICULTURE, NATURE & WATER (9 techs)
+  // =========================================================================
+  { id: 'hideworking', branch: 'nature', era: 0, cost: 32, col: 0, lane: 1 },
+  { id: 'herbalism', branch: 'nature', era: 0, cost: 36, requires: ['hideworking'], col: 1, lane: 0 },
+  { id: 'grain', branch: 'nature', era: 0, cost: 44, isCatalyst: true, requires: ['hideworking'], col: 1, lane: 2 },
+  { id: 'husbandry', branch: 'nature', era: 1, cost: 66, requires: ['hideworking', 'herbalism'], col: 2, lane: 0 },
+  { id: 'irrigation', branch: 'nature', era: 1, cost: 72, requires: ['grain'], col: 2, lane: 2 },
+  { id: 'fermentation', branch: 'nature', era: 2, cost: 130, requires: ['husbandry', 'irrigation'], col: 3, lane: 0 },
+  { id: 'calendar', branch: 'nature', era: 2, cost: 120, requires: ['irrigation'], col: 3, lane: 2 },
+  { id: 'watermill', branch: 'nature', era: 3, cost: 205, requires: ['calendar', 'fermentation'], col: 4, lane: 1 },
+  { id: 'agronomy', branch: 'nature', era: 3, cost: 245, requires: ['calendar', 'watermill'], col: 5, lane: 1 },
+
+  // =========================================================================
+  // 4. CULTURE, WRITING & KNOWLEDGE (9 techs)
+  // =========================================================================
+  { id: 'oral_tradition', branch: 'knowledge', era: 0, cost: 30, col: 0, lane: 1 },
+  { id: 'star_lore', branch: 'knowledge', era: 0, cost: 38, requires: ['oral_tradition'], col: 1, lane: 1 },
+  { id: 'megaliths', branch: 'knowledge', era: 1, cost: 70, requires: ['oral_tradition', 'star_lore'], col: 2, lane: 1 },
+  { id: 'writing', branch: 'knowledge', era: 2, cost: 125, requires: ['megaliths'], col: 3, lane: 0 },
+  { id: 'law_codes', branch: 'knowledge', era: 2, cost: 135, requires: ['megaliths'], col: 3, lane: 2 },
+  { id: 'diplomacy_lore', branch: 'knowledge', era: 2, cost: 145, requires: ['writing', 'law_codes'], col: 4, lane: 1 },
+  { id: 'theatre', branch: 'knowledge', era: 3, cost: 210, requires: ['writing'], col: 5, lane: 0 },
+  { id: 'mathematics', branch: 'knowledge', era: 3, cost: 220, requires: ['writing', 'law_codes'], col: 5, lane: 2 },
+  { id: 'philosophy', branch: 'knowledge', era: 3, cost: 280, requires: ['theatre', 'mathematics', 'diplomacy_lore'], col: 6, lane: 1 },
 ];
 
 export const SPARK_MAP: Record<SparkId, SparkDef> = Object.fromEntries(
@@ -267,6 +315,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     ranged: 22,
     range: 2,
     vision: 2,
+    requiredSpark: 'bow',
   },
   caravan: {
     type: 'caravan',
@@ -289,6 +338,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     moves: 2,
     strength: 35,
     vision: 2,
+    requiredSpark: 'swordsmithing',
   },
   catapult: {
     type: 'catapult',

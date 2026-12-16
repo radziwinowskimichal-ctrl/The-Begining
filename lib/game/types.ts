@@ -54,30 +54,50 @@ export type BuildingId =
   | 'wonder_citadel'
   | 'wonder_forum';
 
+export type TechBranchId = 'craft' | 'military' | 'nature' | 'knowledge';
+
 export type SparkId =
+  // Craft, Wheel & Commerce (10)
   | 'fire'
   | 'basketry'
+  | 'carpentry'
+  | 'wheel'
+  | 'pottery'
+  | 'kiln_glaze'
+  | 'sailing'
+  | 'weights'
+  | 'coinage'
+  | 'guilds'
+  // Hunting, Arms & Fortification (10)
   | 'tracking'
   | 'flint'
-  | 'hideworking'
-  | 'grain'
-  | 'pottery'
-  | 'irrigation'
-  | 'husbandry'
-  | 'megaliths'
-  | 'carpentry'
+  | 'bow'
+  | 'leather_armor'
   | 'bronze_work'
-  | 'wheel'
-  | 'sailing'
-  | 'calendar'
-  | 'writing'
-  | 'weights'
   | 'masonry'
   | 'iron_craft'
-  | 'coinage'
-  | 'watermill'
+  | 'swordsmithing'
   | 'architecture'
+  | 'tactics'
+  // Agriculture, Nature & Water (9)
+  | 'hideworking'
+  | 'herbalism'
+  | 'grain'
+  | 'husbandry'
+  | 'irrigation'
+  | 'calendar'
+  | 'fermentation'
+  | 'watermill'
+  | 'agronomy'
+  // Culture, Writing & Knowledge (9)
+  | 'oral_tradition'
+  | 'star_lore'
+  | 'megaliths'
+  | 'writing'
+  | 'law_codes'
+  | 'diplomacy_lore'
   | 'theatre'
+  | 'mathematics'
   | 'philosophy';
 
 export type TribePresetId = 'solarii' | 'sylvanii' | 'ferran';
@@ -251,6 +271,9 @@ export interface Faction {
   gold: number;
   sparks: SparkId[];
   eurekas: SparkId[];
+  activeResearch?: SparkId | null;
+  researchQueue?: SparkId[];
+  researchProgress?: Partial<Record<SparkId, number>>;
   diplomacy: DiplomacyStatus;
   relation: number; // -100 .. 100 relative to player
   giftCooldown: number;

@@ -179,7 +179,6 @@
   gap: 7px;
   margin-top: 2px;
 }
-.title-utilities > :last-child { grid-column: 1 / -1; }
 .royal-button.royal-utility {
   width: 100%;
   min-width: 0;

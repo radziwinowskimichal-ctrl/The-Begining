@@ -2,14 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, ChevronDown, Crown, Handshake, Home, Hourglass, MapPin, Minus, Pause, Plus, Save, Sparkles,
+  ArrowRight, BookMarked, ChevronDown, Crown, Handshake, Home, Hourglass, MapPin, Minus, Pause, Plus, Save, Sparkles,
   Sprout, Tent, Volume2, VolumeX, X,
 } from 'lucide-react';
 import type { BuildingId, FactionId, GameState, Language, Settlement, ToastNotice, UnitType } from '@/lib/game/types';
 import { getEffectiveBuildingDef, SPARKS } from '@/lib/game/data';
 import {
-  canAdvanceEra, canUnlockSpark, computeScore, getFactionIncome, getMaxSettlements, getNextAttentionTarget,
-  getSettlementCount, getSettlementHexLabel, getSettlementYields, getTileYields,
+  canAdvanceEra, computeScore, formatTechTurns, getFactionIncome, getMaxSettlements, getNextAttentionTarget,
+  getSettlementCount, getSettlementHexLabel, getSettlementYields, getSparkCost, getTechProgress,
+  getTechTurnsEstimate, getTileYields,
 } from '@/lib/game/engine';
 import type { OrderView } from '@/lib/game/hex';
 import { fmt, formatEraYear, getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
@@ -30,6 +31,7 @@ interface GameHUDProps {
   toasts: ToastNotice[];
   onOpenTech: () => void;
   onOpenDiplomacy: () => void;
+  onOpenEncyclopedia: () => void;
   onOpenSave: () => void;
   onOpenPause: () => void;
   onToggleMute: () => void;
@@ -77,7 +79,14 @@ export function GameHUD(props: GameHUDProps) {
   const yearLabel = formatEraYear(player.era, state.turn, lang);
 
   const readyAscend = canAdvanceEra(player);
-  const canBuyAnySpark = SPARKS.some((s) => canUnlockSpark(player, s.id));
+  const activeResearchId = player.activeResearch ?? null;
+  const needsResearchChoice = !activeResearchId;
+  const activeEst = activeResearchId ? getTechTurnsEstimate(player, activeResearchId, income.lore) : null;
+  const activeProg = activeResearchId ? getTechProgress(player, activeResearchId) : 0;
+  const activeCost = activeResearchId ? getSparkCost(player, activeResearchId) : 0;
+  const activePct = activeResearchId ? Math.min(100, (100 * activeProg) / Math.max(1, activeCost)) : 0;
+  const activeTurnsLabel = activeEst ? fmt(L.turnsProgressFmt, formatTechTurns(activeEst.exact, lang)) : '';
+  const researchQueueCount = player.researchQueue?.length ?? 0;
   const eraSparks = SPARKS.filter((s) => s.era === player.era);
   const eraProgress = `${eraSparks.filter((s) => player.sparks.includes(s.id)).length}/${eraSparks.length}`;
   const metRivals = (['rival_1', 'rival_2'] as FactionId[]).filter(
@@ -246,7 +255,7 @@ export function GameHUD(props: GameHUDProps) {
           type="button"
           onClick={props.onOpenTech}
           className={`pointer-events-auto cel-btn era-trigger rounded-2xl text-left ${
-            readyAscend ? 'cel-btn-gold animate-glow-pulse' : canBuyAnySpark ? 'ring-2 ring-[#5fb8f5]' : ''
+            readyAscend ? 'cel-btn-gold animate-glow-pulse' : needsResearchChoice ? 'ring-2 ring-[#5fb8f5]' : ''
           }`}
           aria-label={`${L.erasAndSparks}: ${L.eras[player.era].name}, ${eraProgress}`}
           data-tip-title={`${L.eras[player.era].name} (${yearLabel})`}
@@ -257,7 +266,7 @@ export function GameHUD(props: GameHUDProps) {
           <div className="leading-tight pr-0.5">
             <div className="font-display font-bold text-base sm:text-lg flex items-center gap-1.5">
               <span>{L.eras[player.era].name}</span>
-              {(readyAscend || canBuyAnySpark) && <Sparkles className="w-3.5 h-3.5 text-[#b56608]" />}
+              {(readyAscend || needsResearchChoice) && <Sparkles className="w-3.5 h-3.5 text-[#b56608]" />}
             </div>
             <div className="flex items-center gap-2 text-[11px] font-extrabold text-[#5c4532]">
               <span>{yearLabel}</span>
@@ -288,13 +297,34 @@ export function GameHUD(props: GameHUDProps) {
           <button
             type="button"
             onClick={props.onOpenTech}
-            className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-            data-tip-title={`${L.lore}: ${Math.floor(player.lore)} (+${income.lore})`}
+            data-testid="hud-research-btn"
+            className={`hud-research-pill ${needsResearchChoice ? 'is-idle' : ''}`}
+            data-tip-title={
+              activeResearchId
+                ? `${L.sparks[activeResearchId].name}: ${Math.floor(activeProg)}/${activeCost} (+${income.lore})`
+                : `${L.chooseResearchLabel} (+${income.lore})`
+            }
             data-tip-flavor={F.hud.lore}
           >
-            <LoreIcon className="w-4 h-4" />
-            <span>{Math.floor(player.lore)}</span>
-            <span className="text-[#24639c] text-[10.5px]">+{income.lore}</span>
+            {activeResearchId ? (
+              <Miniature art={`tech-${activeResearchId}`} className="size-5 shrink-0" />
+            ) : (
+              <LoreIcon className="w-4 h-4 shrink-0" />
+            )}
+            <span className="hud-research-meta">
+              <span className="hud-research-name">
+                {activeResearchId ? L.sparks[activeResearchId].name : L.chooseResearchLabel}
+              </span>
+              {activeResearchId && (
+                <span className="hud-research-bar" aria-hidden="true">
+                  <i style={{ width: `${activePct}%` }} />
+                </span>
+              )}
+            </span>
+            <span className="hud-research-rate">
+              {activeResearchId && activeTurnsLabel ? activeTurnsLabel : `+${income.lore}`}
+              {researchQueueCount > 0 && <em>+{researchQueueCount}</em>}
+            </span>
           </button>
           <span
             className="inline-flex items-center gap-1 cursor-help"
@@ -363,6 +393,17 @@ export function GameHUD(props: GameHUDProps) {
             className="cel-btn rounded-xl w-9.5 h-9.5 p-0 hidden sm:inline-flex"
           >
             <Home className="size-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={props.onOpenEncyclopedia}
+            title={L.encyclopedia}
+            aria-label={L.encyclopedia}
+            data-testid="hud-encyclopedia-btn"
+            className="cel-btn rounded-xl w-9.5 h-9.5 p-0"
+          >
+            <BookMarked className="size-4.5" />
           </button>
 
           <button

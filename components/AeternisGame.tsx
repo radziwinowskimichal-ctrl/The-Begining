@@ -22,17 +22,21 @@ import {
   buyWithGold,
   computeScore,
   endTurn,
+  enqueueResearch,
   enqueueSettlementProduction,
   evaluateEurekas,
   fireCityStrike,
   getNextAttentionTarget,
   getNextUnorderedUnit,
   moveQueuedProduction,
+  moveQueuedResearch,
   normalizeResearch,
   packPaleolithicCamp,
   performDiplomacy,
   removeQueuedProduction,
+  removeQueuedResearch,
   renameSettlement,
+  setActiveResearch,
   setSettlementProduction,
   toggleSettlementWorkedTile,
   unlockSpark,
@@ -79,6 +83,7 @@ import { EndGameModal } from './EndGameModal';
 import { HoverTooltip } from './HoverTooltip';
 import { TutorialModal } from './TutorialModal';
 import { UnitInspectModal } from './UnitInspectModal';
+import { EncyclopediaModal } from './EncyclopediaModal';
 
 type OverlayKind = 'none' | 'tech' | 'saveload' | 'scores' | 'diplomacy' | 'pause' | 'tutorial';
 
@@ -113,6 +118,9 @@ export function AeternisGame() {
   const [tooltipTileKey, setTooltipTileKey] = useState<string | null>(null);
   const [pendingPlacement, setPendingPlacement] = useState<PendingBuildingPlacement | null>(null);
   const [inspectedUnitId, setInspectedUnitId] = useState<string | null>(null);
+  const [encyclopediaOpen, setEncyclopediaOpen] = useState(false);
+  const [encyclopediaEntryId, setEncyclopediaEntryId] = useState<string | null>(null);
+  const [encyclopediaSeq, setEncyclopediaSeq] = useState(0);
   const [gameState, setGameState] = useState<GameState | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -143,6 +151,8 @@ export function AeternisGame() {
   const showYieldsRef = useRef(showYields);
   const pendingPlacementRef = useRef<PendingBuildingPlacement | null>(pendingPlacement);
   const inspectedUnitIdRef = useRef<string | null>(inspectedUnitId);
+  const encyclopediaOpenRef = useRef<boolean>(encyclopediaOpen);
+  const forceRepaintRef = useRef<boolean>(false);
 
   useLayoutEffect(() => {
     langRef.current = lang;
@@ -151,7 +161,16 @@ export function AeternisGame() {
     showYieldsRef.current = showYields;
     pendingPlacementRef.current = pendingPlacement;
     inspectedUnitIdRef.current = inspectedUnitId;
-  }, [lang, screen, overlay, showYields, pendingPlacement, inspectedUnitId]);
+    encyclopediaOpenRef.current = encyclopediaOpen;
+    forceRepaintRef.current = true;
+  }, [lang, screen, overlay, showYields, pendingPlacement, inspectedUnitId, encyclopediaOpen]);
+
+  const openEncyclopedia = useCallback((entryId?: string | null) => {
+    sound.play('click');
+    setEncyclopediaEntryId(entryId ?? null);
+    setEncyclopediaSeq((n) => n + 1);
+    setEncyclopediaOpen(true);
+  }, []);
 
   const getRenderer = useCallback(() => {
     if (!rendererRef.current) rendererRef.current = new DioramaRenderer();
@@ -167,8 +186,6 @@ export function AeternisGame() {
     if (!camRef.current) camRef.current = createInitialCamera(getBackdrop());
     return camRef.current;
   }, [getBackdrop]);
-
-  const forceRepaintRef = useRef<boolean>(false);
 
   const bumpUI = useCallback(() => {
     forceRepaintRef.current = true;
@@ -899,7 +916,10 @@ export function AeternisGame() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') openOverlay('none');
+        if (e.key === 'Escape') {
+          if (encyclopediaOpenRef.current) setEncyclopediaOpen(false);
+          else openOverlay('none');
+        }
         return;
       }
 
@@ -909,7 +929,8 @@ export function AeternisGame() {
 
       if (screenRef.current !== 'playing') {
         if (e.key === 'Escape') {
-          if (overlayRef.current !== 'none') openOverlay('none');
+          if (encyclopediaOpenRef.current) setEncyclopediaOpen(false);
+          else if (overlayRef.current !== 'none') openOverlay('none');
           else setSetup(false);
         }
         return;
@@ -932,7 +953,9 @@ export function AeternisGame() {
       if (e.key === 'Escape') {
         e.preventDefault();
         sound.play('click');
-        if (inspectedUnitIdRef.current) {
+        if (encyclopediaOpenRef.current) {
+          setEncyclopediaOpen(false);
+        } else if (inspectedUnitIdRef.current) {
           setInspectedUnitId(null);
         } else if (overlayRef.current !== 'none') {
           openOverlay('none');
@@ -1099,7 +1122,11 @@ export function AeternisGame() {
       if (sizeChanged) {
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
-      } else if (hasDrawnOnce && overlayRef.current !== 'none' && !forceRepaintRef.current) {
+      } else if (
+        hasDrawnOnce &&
+        (overlayRef.current !== 'none' || encyclopediaOpenRef.current || Boolean(inspectedUnitIdRef.current)) &&
+        !forceRepaintRef.current
+      ) {
         return;
       }
       forceRepaintRef.current = false;
@@ -1285,6 +1312,7 @@ export function AeternisGame() {
                 setHighScores(loadHighScores());
                 openOverlay('scores');
               }}
+              onOpenEncyclopedia={() => openEncyclopedia()}
             />
           </motion.div>
         ) : (
@@ -1310,6 +1338,7 @@ export function AeternisGame() {
                   sound.play('click');
                   openOverlay('diplomacy');
                 }}
+                onOpenEncyclopedia={() => openEncyclopedia()}
                 onOpenSave={() => {
                   sound.play('click');
                   refreshSaves();
@@ -1538,18 +1567,50 @@ export function AeternisGame() {
       )}
 
       {screen === 'menu' && overlay === 'tech' && (
-        <TechModal lang={lang} initialEra={bookEra} onClose={() => openOverlay('none')} />
+        <TechModal
+          lang={lang}
+          initialEra={bookEra}
+          onOpenEncyclopedia={(entryId) => openEncyclopedia(entryId)}
+          onClose={() => openOverlay('none')}
+        />
       )}
 
       {screen === 'playing' && activeGame && overlay === 'tech' && (
         <TechModal
           state={activeGame}
           lang={lang}
+          onOpenEncyclopedia={(entryId) => openEncyclopedia(entryId)}
           onUnlockSpark={(id: SparkId) => {
             const st = gameStateRef.current;
             if (!st) return;
             unlockSpark(st, 'player', id, lang, fxBus);
             if (st.gameOver) openOverlay('none');
+            syncAfterMutation();
+          }}
+          onSetResearch={(id: SparkId) => {
+            const st = gameStateRef.current;
+            if (!st) return;
+            setActiveResearch(st, 'player', id, lang, fxBus);
+            if (st.gameOver) openOverlay('none');
+            syncAfterMutation();
+          }}
+          onEnqueueResearch={(id: SparkId) => {
+            const st = gameStateRef.current;
+            if (!st) return;
+            enqueueResearch(st, 'player', id, lang, fxBus);
+            if (st.gameOver) openOverlay('none');
+            syncAfterMutation();
+          }}
+          onRemoveResearch={(index: number) => {
+            const st = gameStateRef.current;
+            if (!st) return;
+            removeQueuedResearch(st, 'player', index, fxBus);
+            syncAfterMutation();
+          }}
+          onMoveResearch={(index: number, delta: -1 | 1) => {
+            const st = gameStateRef.current;
+            if (!st) return;
+            moveQueuedResearch(st, 'player', index, delta, fxBus);
             syncAfterMutation();
           }}
           onAdvanceEra={() => {
@@ -1631,6 +1692,10 @@ export function AeternisGame() {
             refreshSaves();
             openOverlay('saveload');
           }}
+          onOpenEncyclopedia={() => {
+            openOverlay('none');
+            openEncyclopedia();
+          }}
           onOpenScores={() => {
             sound.play('click');
             setHighScores(loadHighScores());
@@ -1673,10 +1738,25 @@ export function AeternisGame() {
           unit={inspectedUnit}
           lang={lang}
           onCenterOnUnit={handleCenterInspectedUnit}
+          onOpenEncyclopedia={(entryId) => openEncyclopedia(entryId)}
           onPlayFlourishSfx={() => sound.play('select')}
           onClose={() => {
             sound.play('click');
             setInspectedUnitId(null);
+          }}
+        />
+      )}
+
+      {encyclopediaOpen && (
+        <EncyclopediaModal
+          key={encyclopediaSeq}
+          open={encyclopediaOpen}
+          initialEntryId={encyclopediaEntryId}
+          state={screen === 'playing' ? activeGame : null}
+          lang={lang}
+          onClose={() => {
+            sound.play('click');
+            setEncyclopediaOpen(false);
           }}
         />
       )}
@@ -1689,6 +1769,7 @@ export function AeternisGame() {
         allowMapTip={
           screen === 'playing' &&
           overlay === 'none' &&
+          !encyclopediaOpen &&
           !inspectedUnitId &&
           !unitPopup &&
           !activeGame?.pendingEraBanner &&

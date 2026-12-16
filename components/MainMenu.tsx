@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowLeft, BookOpen, FolderOpen, Play, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, BookMarked, BookOpen, FolderOpen, Play, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { eraArt } from '@/lib/game/art';
 import { Miniature } from './Miniature';
 import './MainMenu.css';
@@ -26,6 +26,7 @@ interface MainMenuProps {
   onOpenLoad: () => void;
   onOpenScores: () => void;
   onOpenTutorial: () => void;
+  onOpenEncyclopedia: () => void;
 }
 
 const TRIBES: TribePresetId[] = ['solarii', 'sylvanii', 'ferran'];
@@ -47,6 +48,7 @@ export function MainMenu({
   onOpenLoad,
   onOpenScores,
   onOpenTutorial,
+  onOpenEncyclopedia,
 }: MainMenuProps) {
   const L = LOCALES[lang];
   const [tribeId, setTribeId] = useState<TribePresetId>(defaultConfig.tribeId);
@@ -101,6 +103,15 @@ export function MainMenu({
                 </button>
                 <button type="button" className="royal-button royal-utility" onClick={onOpenScores} aria-label={L.highScores}>
                   <Trophy /><span>{L.highScores}</span>
+                </button>
+                <button
+                  type="button"
+                  className="royal-button royal-utility"
+                  onClick={onOpenEncyclopedia}
+                  aria-label={L.encyclopedia}
+                  data-testid="menu-encyclopedia-btn"
+                >
+                  <BookMarked /><span>{L.encyclopedia}</span>
                 </button>
               </div>
             </nav>

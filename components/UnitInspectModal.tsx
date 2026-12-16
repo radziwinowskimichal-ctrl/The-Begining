@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookMarked,
   Crosshair,
   Eye,
   Footprints,
@@ -25,6 +26,7 @@ interface UnitInspectModalProps {
   unit: Unit;
   lang: Language;
   onCenterOnUnit: (unitId: string) => void;
+  onOpenEncyclopedia?: (entryId: string) => void;
   onPlayFlourishSfx?: () => void;
   onClose: () => void;
 }
@@ -728,6 +730,7 @@ export function UnitInspectModal({
   unit,
   lang,
   onCenterOnUnit,
+  onOpenEncyclopedia,
   onPlayFlourishSfx,
   onClose,
 }: UnitInspectModalProps) {
@@ -948,6 +951,19 @@ export function UnitInspectModal({
         </div>
 
         <footer className="unit-inspect-footer">
+          {onOpenEncyclopedia && (
+            <button
+              type="button"
+              onClick={() => onOpenEncyclopedia(`unit:${summary.unitType}`)}
+              className="cel-btn unit-inspect-action-btn unit-inspect-wiki-btn"
+              title={L.openInEncyclopedia}
+              aria-label={L.openInEncyclopedia}
+              data-testid="unit-inspect-encyclopedia"
+            >
+              <BookMarked size={17} />
+              <span className="hidden sm:inline">{L.encyclopedia}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onCenterOnUnit(summary.unitId)}

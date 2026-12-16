@@ -1910,6 +1910,10 @@
   gap: 7px;
 }
 
+.unit-inspect-wiki-btn {
+  margin-right: auto;
+}
+
 @media (max-width: 639px) {
   .unit-inspect-backdrop {
     padding: max(8px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom));
@@ -1970,7 +1974,7 @@
 
   .unit-inspect-footer {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: auto 1fr auto;
     padding: 9px 12px;
   }
 
@@ -1978,6 +1982,88 @@
     width: 100%;
     padding: 10px 14px;
   }
+
+  .unit-inspect-wiki-btn {
+    margin-right: 0;
+    width: 44px;
+    padding: 0;
+  }
 }
+
+.hud-research-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 5px;
+  border-radius: 10px;
+  border: 1px solid #6b9ac4;
+  background: linear-gradient(180deg, #eff7fe, #dbeefa);
+  color: #164873;
+  cursor: pointer;
+  max-width: 215px;
+  transition: transform .13s, box-shadow .13s, background-color .15s;
+}
+.hud-research-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 0 #1f4f7844;
+}
+.hud-research-pill.is-idle {
+  border-color: #c88725;
+  background: linear-gradient(180deg, #fff6d9, #ffe29a);
+  color: #6b3e06;
+  box-shadow: 0 1px 0 #9e671444, 0 0 0 2px #f6c04c44;
+}
+.hud-research-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+}
+.hud-research-name {
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 118px;
+}
+.hud-research-bar {
+  display: block;
+  width: 100%;
+  min-width: 56px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: #b9d7ef;
+  overflow: hidden;
+}
+.hud-research-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2172b5, #47a6f3);
+}
+.hud-research-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 950;
+  color: #1b5485;
+  white-space: nowrap;
+}
+.hud-research-pill.is-idle .hud-research-rate {
+  color: #824b08;
+}
+.hud-research-rate em {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #236396;
+  color: #fff;
+}
+
+
 
 

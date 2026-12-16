@@ -1,6 +1,6 @@
 'use client';
 
-import { Home, Play, RotateCcw, Save, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { BookMarked, Home, Play, RotateCcw, Save, Trophy, Volume2, VolumeX } from 'lucide-react';
 import type { Language } from '@/lib/game/types';
 import { LOCALES } from '@/lib/game/i18n';
 import { LanguageSwitch } from './LanguageSwitch';
@@ -12,6 +12,7 @@ interface PauseModalProps {
   onToggleMute: () => void;
   onResume: () => void;
   onOpenSaveLoad: () => void;
+  onOpenEncyclopedia: () => void;
   onOpenScores: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -24,6 +25,7 @@ export function PauseModal({
   onToggleMute,
   onResume,
   onOpenSaveLoad,
+  onOpenEncyclopedia,
   onOpenScores,
   onRestart,
   onMainMenu,
@@ -64,6 +66,11 @@ export function PauseModal({
           <button type="button" onClick={onOpenSaveLoad} className="cel-btn cel-btn-emerald rounded-2xl py-2.5 text-sm">
             <Save className="w-4 h-4" />
             {L.saveLoad}
+          </button>
+
+          <button type="button" onClick={onOpenEncyclopedia} className="cel-btn rounded-2xl py-2.5 text-sm">
+            <BookMarked className="w-4 h-4 text-[#7c4d1a]" />
+            {L.encyclopedia}
           </button>
 
           <div className="grid grid-cols-2 gap-2.5">
