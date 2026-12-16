@@ -28,6 +28,7 @@ interface UnitMenuProps {
   orders: OrderView;
   popup: { x: number; y: number } | null;
   onAction: (action: UnitAction) => void;
+  onFocusUnit: () => void;
   onSelectCity: (cityId: string) => void;
   onClose: () => void;
 }
@@ -104,7 +105,7 @@ function specialAction(state: GameState, unit: Unit, lang: Language): SpecialAct
   return null;
 }
 
-export function UnitMenu({ state, unit, lang, orders, popup, onAction, onSelectCity, onClose }: UnitMenuProps) {
+export function UnitMenu({ state, unit, lang, orders, popup, onAction, onFocusUnit, onSelectCity, onClose }: UnitMenuProps) {
   const L = LOCALES[lang];
   const player = state.factions.player;
   const info = getLocalizedUnitInfo(lang, player.presetId, unit.type);
@@ -131,15 +132,20 @@ export function UnitMenu({ state, unit, lang, orders, popup, onAction, onSelectC
       aria-label={L.unitOrders}
     >
       <header className="selection-header">
-        <div
-          className="unit-portrait cursor-help"
+        <button
+          type="button"
+          onClick={onFocusUnit}
+          className="unit-portrait unit-portrait-btn"
           style={{ backgroundColor: player.accent }}
+          aria-label={`${L.inspectUnit}: ${info.name}`}
+          title={`${L.inspectUnit} • ${L.centerOnUnit}`}
+          data-testid="unit-avatar-btn"
           data-tip-title={info.name}
-          data-tip-body={info.role}
+          data-tip-body={`${info.role} • ${L.inspectUnit}`}
           data-tip-flavor={F.units[unit.type]}
         >
           <Miniature art={`unit-${unit.type}`} className="size-full" />
-        </div>
+        </button>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 title={info.role}>{info.name}</h3>

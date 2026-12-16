@@ -175,6 +175,23 @@ interface LocaleDict {
   borderExpandNextTooltip: string;
   territoryOf: string;
   citiesBarTitle: string;
+  citiesListLabel: string;
+  citiesIdleCount: string;
+  centerOnUnit: string;
+  inspectUnit: string;
+  unitVision: string;
+  unitTerrainDef: string;
+  unitExperience: string;
+  unitStatus: string;
+  unitAbilities: string;
+  unitStatusReady: string;
+  unitStatusExhausted: string;
+  unitMaxLevel: string;
+  unitRange: string;
+  unitTapToAnimate: string;
+  unitAnimateAction: string;
+  unitPerkForageBonus: string;
+  unitPerkHealOnKill: string;
   idle: string;
   buyWithGold: string;
   built: string;
@@ -500,6 +517,23 @@ const PL: LocaleDict = {
   borderExpandNextTooltip: 'Następne pole granic: {0} (za {1}T)',
   territoryOf: 'Terytorium: {0} ({1})',
   citiesBarTitle: 'Produkcja osad',
+  citiesListLabel: 'Miasta',
+  citiesIdleCount: '{0} bezczynne',
+  centerOnUnit: 'Wyśrodkuj na jednostce',
+  inspectUnit: 'Podgląd jednostki',
+  unitVision: 'Zasięg wzroku',
+  unitTerrainDef: 'Obrona terenu',
+  unitExperience: 'Doświadczenie',
+  unitStatus: 'Status',
+  unitAbilities: 'Zdolności',
+  unitStatusReady: 'Gotowa do rozkazu',
+  unitStatusExhausted: 'Brak ruchów',
+  unitMaxLevel: 'Maks. poziom',
+  unitRange: 'Zasięg ataku',
+  unitTapToAnimate: 'Dotknij postać, aby wykonała ruch',
+  unitAnimateAction: 'Pozdrów / Pokaż ruch',
+  unitPerkForageBonus: '+{0} Żywn. przy rzece i na łąkach',
+  unitPerkHealOnKill: '+{0} PŻ za pokonanie wroga',
   idle: 'Bezczynne',
   buyWithGold: 'Kup',
   built: 'Zbudowano',
@@ -993,6 +1027,23 @@ const DE: LocaleDict = {
   borderExpandNextTooltip: 'Nächstes Grenzfeld: {0} (in {1}R)',
   territoryOf: 'Gebiet: {0} ({1})',
   citiesBarTitle: 'Stadtproduktion',
+  citiesListLabel: 'Städte',
+  citiesIdleCount: '{0} untätig',
+  centerOnUnit: 'Auf Einheit zentrieren',
+  inspectUnit: 'Einheiten-Vorschau',
+  unitVision: 'Sichtweite',
+  unitTerrainDef: 'Geländeschutz',
+  unitExperience: 'Erfahrung',
+  unitStatus: 'Status',
+  unitAbilities: 'Fähigkeiten',
+  unitStatusReady: 'Einsatzbereit',
+  unitStatusExhausted: 'Keine Züge',
+  unitMaxLevel: 'Max. Stufe',
+  unitRange: 'Reichweite',
+  unitTapToAnimate: 'Figur antippen für Bewegung',
+  unitAnimateAction: 'Aktion zeigen',
+  unitPerkForageBonus: '+{0} Nahrung an Fluss & Ebene',
+  unitPerkHealOnKill: '+{0} LP pro Sieg',
   idle: 'Untätig',
   buyWithGold: 'Kaufen',
   built: 'Erbaut',
@@ -1486,6 +1537,23 @@ const EN: LocaleDict = {
   borderExpandNextTooltip: 'Next border hex: {0} (in {1}T)',
   territoryOf: 'Territory: {0} ({1})',
   citiesBarTitle: 'City production',
+  citiesListLabel: 'Cities',
+  citiesIdleCount: '{0} idle',
+  centerOnUnit: 'Center on unit',
+  inspectUnit: 'Inspect unit',
+  unitVision: 'Vision',
+  unitTerrainDef: 'Terrain defense',
+  unitExperience: 'Experience',
+  unitStatus: 'Status',
+  unitAbilities: 'Abilities',
+  unitStatusReady: 'Ready for orders',
+  unitStatusExhausted: 'No moves left',
+  unitMaxLevel: 'Max level',
+  unitRange: 'Attack range',
+  unitTapToAnimate: 'Tap figure for idle action',
+  unitAnimateAction: 'Trigger motion',
+  unitPerkForageBonus: '+{0} Food on plains & rivers',
+  unitPerkHealOnKill: '+{0} HP on kill',
   idle: 'Idle',
   buyWithGold: 'Buy',
   built: 'Built',

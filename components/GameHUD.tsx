@@ -1,19 +1,20 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, Handshake, Home, Hourglass, MapPin, Minus, Pause, Plus, Save, Sparkles,
+  ArrowRight, ChevronDown, Crown, Handshake, Home, Hourglass, MapPin, Minus, Pause, Plus, Save, Sparkles,
   Sprout, Tent, Volume2, VolumeX, X,
 } from 'lucide-react';
-import type { BuildingId, FactionId, GameState, Language, ToastNotice, UnitType } from '@/lib/game/types';
+import type { BuildingId, FactionId, GameState, Language, Settlement, ToastNotice, UnitType } from '@/lib/game/types';
 import { getEffectiveBuildingDef, SPARKS } from '@/lib/game/data';
 import {
   canAdvanceEra, canUnlockSpark, computeScore, getFactionIncome, getMaxSettlements, getNextAttentionTarget,
   getSettlementCount, getSettlementHexLabel, getSettlementYields, getTileYields,
 } from '@/lib/game/engine';
 import type { OrderView } from '@/lib/game/hex';
-import { formatEraYear, getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
+import { fmt, formatEraYear, getLocalizedBuildingInfo, getLocalizedUnitInfo, LOCALES } from '@/lib/game/i18n';
 import { FLAVOR } from '@/lib/game/flavor';
-import { eraArt } from '@/lib/game/art';
+import { eraArt, settlementArt } from '@/lib/game/art';
 import { FoodIcon, GoldIcon, LoreIcon, ProdIcon, ScoreIcon } from './Icons';
 import { Miniature } from './Miniature';
 import { UnitMenu, type UnitAction } from './UnitMenu';
@@ -35,6 +36,7 @@ interface GameHUDProps {
   onFocusHome: () => void;
   onDismissTutorial: () => void;
   onSelectUnitOnTile: (unitId: string) => void;
+  onFocusUnit: (unitId: string) => void;
   onSelectCityOnTile: (cityId: string) => void;
   onClearSelection: () => void;
   orders: OrderView | null;
@@ -83,6 +85,9 @@ export function GameHUD(props: GameHUDProps) {
   );
   const atWarWithAny = metRivals.some((rid) => state.factions[rid].diplomacy === 'war');
 
+  const [citiesOpen, setCitiesOpen] = useState(false);
+  const citiesMenuRef = useRef<HTMLDivElement>(null);
+
   const selectedUnit = state.selectedUnitId
     ? state.units.find((u) => u.id === state.selectedUnitId) ?? null
     : null;
@@ -90,10 +95,119 @@ export function GameHUD(props: GameHUDProps) {
     ? state.settlements.find((s) => s.id === state.selectedSettlementId) ?? null
     : null;
   const selectedTile = state.selectedHexKey ? state.tiles[state.selectedHexKey] ?? null : null;
-  const playerCities = state.settlements.filter((s) => s.ownerId === 'player');
+  const playerCities = state.settlements
+    .filter((s) => s.ownerId === 'player')
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital));
   const isPlayerCityView = selectedCity?.ownerId === 'player';
+  const hasMultipleCities = playerCities.length > 1;
+  const isCitiesExpanded = hasMultipleCities && citiesOpen;
+  const idleCitiesCount = playerCities.filter((c) => !c.producing).length;
+
+  useEffect(() => {
+    if (!isCitiesExpanded) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (citiesMenuRef.current && !citiesMenuRef.current.contains(e.target as Node)) {
+        setCitiesOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCitiesOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isCitiesExpanded]);
 
   const attention = getNextAttentionTarget(state);
+
+  const renderCityChip = (city: Settlement, inDrawer: boolean) => {
+    const prod = city.producing;
+    const sy = getSettlementYields(state, city);
+    const qLen = city.productionQueue?.length ?? 0;
+    const isSel = selectedCity?.id === city.id;
+    const isWonder =
+      prod?.kind === 'building' &&
+      Boolean(getEffectiveBuildingDef(player.presetId, prod.id as BuildingId).isWonder);
+    const rate =
+      isWonder && player.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
+    const prodName = prod
+      ? prod.kind === 'building'
+        ? getLocalizedBuildingInfo(lang, player.presetId, prod.id as BuildingId).name
+        : getLocalizedUnitInfo(lang, player.presetId, prod.id as UnitType).name
+      : L.idle;
+    const whereLabel =
+      prod?.kind === 'building' && prod.targetHexKey
+        ? getSettlementHexLabel(state, city, prod.targetHexKey, lang)
+        : '';
+    const turnsLeft = prod
+      ? Math.max(1, Math.ceil((prod.cost - prod.progress) / Math.max(1, rate)))
+      : 0;
+    const pct = prod ? Math.min(100, (100 * prod.progress) / Math.max(1, prod.cost)) : 0;
+
+    return (
+      <button
+        key={city.id}
+        type="button"
+        tabIndex={inDrawer && !isCitiesExpanded ? -1 : 0}
+        onClick={() => {
+          setCitiesOpen(false);
+          props.onFocusCity(city.id);
+        }}
+        className={`cel-panel-sm city-prod-chip ${inDrawer ? 'is-drawer-item' : ''} ${isSel ? 'is-selected' : ''} ${!prod ? 'is-idle' : ''}`}
+        title={`${city.name} • ${prodName}${whereLabel ? ` @ ${whereLabel}` : ''}`}
+      >
+        <span className="city-prod-pop tabular-nums">{city.pop}</span>
+        {prod ? (
+          <Miniature
+            art={prod.kind === 'building' ? `building-${prod.id as BuildingId}` : `unit-${prod.id as UnitType}`}
+            className="size-7"
+          />
+        ) : (
+          <span className="city-prod-idle-dot" />
+        )}
+        <span className="city-prod-info">
+          <span className="city-prod-city">
+            {city.isCapital && <Crown size={10} className="inline mr-1 -mt-0.5 text-[#b56d0e]" aria-hidden="true" />}
+            {city.name}
+          </span>
+          <span className="city-prod-project">
+            <span className="truncate">{prodName}</span>
+            {whereLabel && (
+              <span className="city-prod-where">
+                <MapPin size={9} /> {whereLabel}
+              </span>
+            )}
+          </span>
+          {inDrawer && (
+            <span className="city-prod-yields tabular-nums">
+              <span className="text-[#276b33]"><FoodIcon className="size-3" />{sy.food}</span>
+              <span className="text-[#965214]"><ProdIcon className="size-3" />{sy.prod}</span>
+              {sy.lore > 0 && <span className="text-[#24639c]"><LoreIcon className="size-3" />{sy.lore}</span>}
+              {sy.gold > 0 && <span className="text-[#9e6b09]"><GoldIcon className="size-3" />{sy.gold}</span>}
+            </span>
+          )}
+        </span>
+        {prod ? (
+          <span className="city-prod-turns tabular-nums">
+            {turnsLeft}{L.turnShort}
+            {qLen > 0 && <em>+{qLen}</em>}
+          </span>
+        ) : (
+          <span className="city-prod-turns is-idle">{L.idle}</span>
+        )}
+        {prod && (
+          <span className="city-prod-bar" aria-hidden="true">
+            <i style={{ width: `${pct}%` }} />
+          </span>
+        )}
+      </button>
+    );
+  };
 
   if (isPlayerCityView && selectedCity) {
     return (
@@ -284,75 +398,49 @@ export function GameHUD(props: GameHUDProps) {
       </div>
 
       {playerCities.length > 0 && (
-        <div className="cities-overview-bar pointer-events-auto" aria-label={L.citiesBarTitle}>
-          {playerCities.map((city) => {
-            const prod = city.producing;
-            const sy = getSettlementYields(state, city);
-            const qLen = city.productionQueue?.length ?? 0;
-            const isSel = selectedCity?.id === city.id;
-            const isWonder =
-              prod?.kind === 'building' &&
-              Boolean(getEffectiveBuildingDef(player.presetId, prod.id as BuildingId).isWonder);
-            const rate =
-              isWonder && player.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
-            const prodName = prod
-              ? prod.kind === 'building'
-                ? getLocalizedBuildingInfo(lang, player.presetId, prod.id as BuildingId).name
-                : getLocalizedUnitInfo(lang, player.presetId, prod.id as UnitType).name
-              : L.idle;
-            const whereLabel =
-              prod?.kind === 'building' && prod.targetHexKey
-                ? getSettlementHexLabel(state, city, prod.targetHexKey, lang)
-                : '';
-            const turnsLeft = prod
-              ? Math.max(1, Math.ceil((prod.cost - prod.progress) / Math.max(1, rate)))
-              : 0;
-            const pct = prod ? Math.min(100, (100 * prod.progress) / Math.max(1, prod.cost)) : 0;
-
-            return (
+        <div
+          ref={citiesMenuRef}
+          className="cities-overview-bar pointer-events-auto"
+          aria-label={L.citiesBarTitle}
+        >
+          {hasMultipleCities ? (
+            <div className="cities-drawer-wrap">
               <button
-                key={city.id}
                 type="button"
-                onClick={() => props.onFocusCity(city.id)}
-                className={`cel-panel-sm city-prod-chip ${isSel ? 'is-selected' : ''} ${!prod ? 'is-idle' : ''}`}
-                title={`${city.name} • ${prodName}${whereLabel ? ` @ ${whereLabel}` : ''}`}
+                data-testid="cities-drawer-toggle"
+                aria-expanded={isCitiesExpanded}
+                aria-controls="cities-slideout-list"
+                onClick={() => setCitiesOpen((prev) => !prev)}
+                className={`cel-panel-sm cities-drawer-trigger ${isCitiesExpanded ? 'is-open' : ''}`}
               >
-                <span className="city-prod-pop tabular-nums">{city.pop}</span>
-                {prod ? (
-                  <Miniature
-                    art={prod.kind === 'building' ? `building-${prod.id as BuildingId}` : `unit-${prod.id as UnitType}`}
-                    className="size-7"
-                  />
-                ) : (
-                  <span className="city-prod-idle-dot" />
-                )}
-                <span className="city-prod-info">
-                  <span className="city-prod-city">{city.name}</span>
-                  <span className="city-prod-project">
-                    <span className="truncate">{prodName}</span>
-                    {whereLabel && (
-                      <span className="city-prod-where">
-                        <MapPin size={9} /> {whereLabel}
-                      </span>
-                    )}
-                  </span>
-                </span>
-                {prod ? (
-                  <span className="city-prod-turns tabular-nums">
-                    {turnsLeft}{L.turnShort}
-                    {qLen > 0 && <em>+{qLen}</em>}
-                  </span>
-                ) : (
-                  <span className="city-prod-turns is-idle">{L.idle}</span>
-                )}
-                {prod && (
-                  <span className="city-prod-bar" aria-hidden="true">
-                    <i style={{ width: `${pct}%` }} />
+                <Miniature art={settlementArt[player.era]} className="size-6" />
+                <span className="cities-drawer-label">{L.citiesListLabel}</span>
+                <span className="cities-drawer-count tabular-nums">{playerCities.length}</span>
+                {idleCitiesCount > 0 && (
+                  <span className="cities-drawer-idle tabular-nums">
+                    {fmt(L.citiesIdleCount, idleCitiesCount)}
                   </span>
                 )}
+                <ChevronDown size={15} className="cities-drawer-chevron" aria-hidden="true" />
               </button>
-            );
-          })}
+
+              <div
+                id="cities-slideout-list"
+                data-testid="cities-drawer-list"
+                data-open={isCitiesExpanded ? 'true' : 'false'}
+                aria-hidden={!isCitiesExpanded}
+                className="cities-drawer-panel"
+              >
+                <div className="cities-drawer-inner">
+                  <div className="cel-panel cities-drawer-card">
+                    {playerCities.map((city) => renderCityChip(city, true))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            renderCityChip(playerCities[0], false)
+          )}
         </div>
       )}
 
@@ -403,6 +491,7 @@ export function GameHUD(props: GameHUDProps) {
               orders={props.orders}
               popup={props.unitPopup}
               onAction={props.onUnitAction}
+              onFocusUnit={() => props.onFocusUnit(selectedUnit.id)}
               onSelectCity={props.onSelectCityOnTile}
               onClose={props.onClearSelection}
             />
@@ -453,9 +542,14 @@ export function GameHUD(props: GameHUDProps) {
                       </span>
                     )}
                     {selectedUnit && selectedUnit.ownerId !== 'player' && (
-                      <span className="text-[#a32e24] pl-1 border-l border-[#cfb78d]">
+                      <button
+                        type="button"
+                        onClick={() => props.onFocusUnit(selectedUnit.id)}
+                        className="text-[#a32e24] pl-1.5 border-l border-[#cfb78d] underline decoration-dotted underline-offset-2 cursor-pointer hover:text-[#7c1d15]"
+                        aria-label={`${L.inspectUnit}: ${getLocalizedUnitInfo(lang, state.factions[selectedUnit.ownerId]?.presetId, selectedUnit.type).name}`}
+                      >
                         {getLocalizedUnitInfo(lang, state.factions[selectedUnit.ownerId]?.presetId, selectedUnit.type).name} ({Math.ceil(selectedUnit.hp)} HP)
-                      </span>
+                      </button>
                     )}
                   </div>
                   <p className="font-display italic text-[11px] font-semibold text-[#6b4c2d] leading-snug max-w-[300px] border-l-2 border-[#d49b3e] pl-2 mt-0.5">

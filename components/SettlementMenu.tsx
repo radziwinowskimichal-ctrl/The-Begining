@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, Check, ChevronDown, ChevronUp, Crosshair, Hammer, Heart, Hourglass, Lock,
+  ArrowLeft, Check, ChevronDown, ChevronUp, Crosshair, Crown, Hammer, Heart, Hourglass, Lock,
   MapPin, Maximize2, Minus, Pencil, Pickaxe, Plus, Sparkles, Sprout, TentTree, Users, X,
 } from 'lucide-react';
 import type { BuildingId, GameState, Language, Settlement, UnitType } from '@/lib/game/types';
@@ -52,6 +52,7 @@ interface SettlementMenuProps {
   onPackCamp: (cityId: string) => void;
   onCityStrike: (cityId: string) => void;
   onToggleWorkedTile: (cityId: string, tileKey: string) => void;
+  onFocusCity: (cityId: string) => void;
   onSetProduction: ProjectHandler;
   onEnqueueProduction: ProjectHandler;
   onRemoveQueued: (cityId: string, index: number) => void;
@@ -81,10 +82,38 @@ export function SettlementMenu({ state, city, lang, ...actions }: SettlementMenu
   const [dockExpanded, setDockExpanded] = useState(
     () => typeof window === 'undefined' || window.innerWidth > 820
   );
+  const [citiesSwitcherOpen, setCitiesSwitcherOpen] = useState(false);
+  const citiesSwitcherRef = useRef<HTMLDivElement>(null);
 
   const L = LOCALES[lang];
   const F = FLAVOR[lang];
   const player = state.factions.player;
+  const playerCities = state.settlements
+    .filter((s) => s.ownerId === 'player')
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital));
+  const hasMultipleCities = playerCities.length > 1;
+  const isSwitcherOpen = hasMultipleCities && citiesSwitcherOpen;
+
+  useEffect(() => {
+    if (!isSwitcherOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (citiesSwitcherRef.current && !citiesSwitcherRef.current.contains(e.target as Node)) {
+        setCitiesSwitcherOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCitiesSwitcherOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isSwitcherOpen]);
+
   const yields = getSettlementYields(state, city);
   const maxPop = getSettlementMaxPop(state, city);
   const canPack = ERAS[player.era].canPackCamp;
@@ -260,6 +289,94 @@ export function SettlementMenu({ state, city, lang, ...actions }: SettlementMenu
                   </>
                 )}
                 <span className="city-tier-tag">{L.settlementTiers[player.era]}</span>
+                {hasMultipleCities && (
+                  <div ref={citiesSwitcherRef} className="cities-drawer-wrap is-in-ribbon">
+                    <button
+                      type="button"
+                      data-testid="city-view-switcher-toggle"
+                      aria-expanded={isSwitcherOpen}
+                      aria-controls="city-view-switcher-list"
+                      onClick={() => setCitiesSwitcherOpen((prev) => !prev)}
+                      className={`cel-panel-sm cities-drawer-trigger is-compact ${isSwitcherOpen ? 'is-open' : ''}`}
+                    >
+                      <span className="cities-drawer-label">{L.citiesListLabel}</span>
+                      <span className="cities-drawer-count tabular-nums">{playerCities.length}</span>
+                      <ChevronDown size={14} className="cities-drawer-chevron" aria-hidden="true" />
+                    </button>
+                    <div
+                      id="city-view-switcher-list"
+                      data-testid="city-view-switcher-list"
+                      data-open={isSwitcherOpen ? 'true' : 'false'}
+                      aria-hidden={!isSwitcherOpen}
+                      className="cities-drawer-panel"
+                    >
+                      <div className="cities-drawer-inner">
+                        <div className="cel-panel cities-drawer-card">
+                          {playerCities.map((other) => {
+                            const prod = other.producing;
+                            const sy = getSettlementYields(state, other);
+                            const qLen = other.productionQueue?.length ?? 0;
+                            const prodName = prod
+                              ? prod.kind === 'building'
+                                ? getLocalizedBuildingInfo(lang, player.presetId, prod.id as BuildingId).name
+                                : getLocalizedUnitInfo(lang, player.presetId, prod.id as UnitType).name
+                              : L.idle;
+                            const turnsLeft = prod
+                              ? Math.max(1, Math.ceil((prod.cost - prod.progress) / Math.max(1, sy.prod)))
+                              : 0;
+                            const pct = prod
+                              ? Math.min(100, (100 * prod.progress) / Math.max(1, prod.cost))
+                              : 0;
+                            return (
+                              <button
+                                key={other.id}
+                                type="button"
+                                tabIndex={isSwitcherOpen ? 0 : -1}
+                                onClick={() => {
+                                  setCitiesSwitcherOpen(false);
+                                  actions.onFocusCity(other.id);
+                                }}
+                                className={`cel-panel-sm city-prod-chip is-drawer-item ${other.id === city.id ? 'is-selected' : ''} ${!prod ? 'is-idle' : ''}`}
+                              >
+                                <span className="city-prod-pop tabular-nums">{other.pop}</span>
+                                {prod ? (
+                                  <Miniature
+                                    art={prod.kind === 'building' ? `building-${prod.id as BuildingId}` : `unit-${prod.id as UnitType}`}
+                                    className="size-7"
+                                  />
+                                ) : (
+                                  <span className="city-prod-idle-dot" />
+                                )}
+                                <span className="city-prod-info">
+                                  <span className="city-prod-city">
+                                    {other.isCapital && <Crown size={10} className="inline mr-1 -mt-0.5 text-[#b56d0e]" aria-hidden="true" />}
+                                    {other.name}
+                                  </span>
+                                  <span className="city-prod-project">
+                                    <span className="truncate">{prodName}</span>
+                                  </span>
+                                </span>
+                                {prod ? (
+                                  <span className="city-prod-turns tabular-nums">
+                                    {turnsLeft}{L.turnShort}
+                                    {qLen > 0 && <em>+{qLen}</em>}
+                                  </span>
+                                ) : (
+                                  <span className="city-prod-turns is-idle">{L.idle}</span>
+                                )}
+                                {prod && (
+                                  <span className="city-prod-bar" aria-hidden="true">
+                                    <i style={{ width: `${pct}%` }} />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="city-top-metrics tabular-nums">

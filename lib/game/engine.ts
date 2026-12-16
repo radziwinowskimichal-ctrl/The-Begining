@@ -2998,10 +2998,31 @@ export function endTurn(state: GameState, lang: Language, fx?: VisualEffectsBus)
   checkVictoryOrDefeat(state, lang, fx);
 }
 
+export function isUnitReadyForOrder(unit: Unit): boolean {
+  return unit.ownerId === 'player' && unit.moves > 0 && !unit.fortified && !unit.autoExplore && !unit.marchTo;
+}
+
+export function getNextUnorderedUnit(state: GameState, fromUnitId?: string | null): Unit | null {
+  const readyUnits = state.units.filter(isUnitReadyForOrder);
+  if (readyUnits.length === 0) return null;
+  const anchorId = fromUnitId ?? state.selectedUnitId;
+  if (anchorId) {
+    const allIdx = state.units.findIndex((u) => u.id === anchorId);
+    if (allIdx >= 0) {
+      for (let step = 1; step <= state.units.length; step++) {
+        const candidate = state.units[(allIdx + step) % state.units.length];
+        if (candidate.id !== anchorId && isUnitReadyForOrder(candidate)) {
+          return candidate;
+        }
+      }
+      return null;
+    }
+  }
+  return readyUnits[0];
+}
+
 export function getNextAttentionTarget(state: GameState): { kind: 'unit'; unit: Unit } | { kind: 'settlement'; settlement: Settlement } | null {
-  const readyUnits = state.units.filter(
-    (u) => u.ownerId === 'player' && u.moves > 0 && !u.fortified && !u.autoExplore && !u.marchTo
-  );
+  const readyUnits = state.units.filter(isUnitReadyForOrder);
   if (readyUnits.length > 0) {
     const curIdx = readyUnits.findIndex((u) => u.id === state.selectedUnitId);
     return { kind: 'unit', unit: readyUnits[(curIdx + 1) % readyUnits.length] };

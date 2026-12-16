@@ -27,7 +27,7 @@ export function useUnitOrders(
   lang: Language,
   fx: VisualEffectsBus,
   onChange: () => void,
-  focusNext: () => boolean
+  afterOrder: (orderedUnitId?: string) => void
 ) {
   // Only confirmed destinations belong in a save. Targeting and hover are local UI state.
   const [mode, setMode] = useState<OrderMode>(null);
@@ -95,30 +95,38 @@ export function useUnitOrders(
         return;
       }
       reset();
+      let executed = false;
       if (action === 'stop') {
         cancelOrders(u);
         fx.onSfx?.('click');
+        executed = true;
       } else if (!u.marchTo) {
         const def = getEffectiveUnitDef(state.factions[u.ownerId]?.presetId, u.type);
         if (action === 'special') {
-          if (def.canFound) foundSettlement(state, u.id, lang, fx);
-          else if (def.canImprove) buildImprovement(state, u.id, lang, fx);
-          else if (def.canTrade) establishTradeRoute(state, u.id, lang, fx);
-          else if (def.canForage && u.moves > 0) performForage(state, u.id, lang, fx);
+          if (def.canFound) executed = foundSettlement(state, u.id, lang, fx);
+          else if (def.canImprove) executed = buildImprovement(state, u.id, lang, fx);
+          else if (def.canTrade) executed = establishTradeRoute(state, u.id, lang, fx);
+          else if (def.canForage && u.moves > 0) executed = performForage(state, u.id, lang, fx);
         } else if (action === 'fortify' && u.moves > 0) {
           fortifyUnit(u, fx);
+          executed = true;
         } else if (action === 'explore' && !def.canFound && !def.canTrade) {
           toggleAutoExplore(state, u, lang, fx);
+          executed = true;
         } else if (action === 'skip' && u.moves > 0) {
           cancelOrders(u);
           u.moves = 0;
           fx.onSfx?.('click');
-          if (focusNext()) return;
+          executed = true;
         }
+      }
+      if (executed) {
+        afterOrder(u.id);
+        return;
       }
       onChange();
     },
-    [state, lang, fx, reset, onChange, focusNext]
+    [state, lang, fx, reset, onChange, afterOrder]
   );
 
   const commit = useCallback(
@@ -150,9 +158,9 @@ export function useUnitOrders(
         return;
       }
       reset();
-      onChange();
+      afterOrder(u.id);
     },
-    [state, lang, fx, reset, onChange]
+    [state, lang, fx, reset, afterOrder]
   );
 
   return { view, viewRef, hoveredKey, hover, reset, command, commit };

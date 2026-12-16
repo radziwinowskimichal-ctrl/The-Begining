@@ -26,6 +26,7 @@ import {
   evaluateEurekas,
   fireCityStrike,
   getNextAttentionTarget,
+  getNextUnorderedUnit,
   moveQueuedProduction,
   normalizeResearch,
   packPaleolithicCamp,
@@ -77,6 +78,7 @@ import { EraBanner } from './EraBanner';
 import { EndGameModal } from './EndGameModal';
 import { HoverTooltip } from './HoverTooltip';
 import { TutorialModal } from './TutorialModal';
+import { UnitInspectModal } from './UnitInspectModal';
 
 type OverlayKind = 'none' | 'tech' | 'saveload' | 'scores' | 'diplomacy' | 'pause' | 'tutorial';
 
@@ -110,6 +112,7 @@ export function AeternisGame() {
   const [showYields, setShowYields] = useState<boolean>(true);
   const [tooltipTileKey, setTooltipTileKey] = useState<string | null>(null);
   const [pendingPlacement, setPendingPlacement] = useState<PendingBuildingPlacement | null>(null);
+  const [inspectedUnitId, setInspectedUnitId] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -139,6 +142,7 @@ export function AeternisGame() {
   const overlayRef = useRef(overlay);
   const showYieldsRef = useRef(showYields);
   const pendingPlacementRef = useRef<PendingBuildingPlacement | null>(pendingPlacement);
+  const inspectedUnitIdRef = useRef<string | null>(inspectedUnitId);
 
   useLayoutEffect(() => {
     langRef.current = lang;
@@ -146,7 +150,8 @@ export function AeternisGame() {
     overlayRef.current = overlay;
     showYieldsRef.current = showYields;
     pendingPlacementRef.current = pendingPlacement;
-  }, [lang, screen, overlay, showYields, pendingPlacement]);
+    inspectedUnitIdRef.current = inspectedUnitId;
+  }, [lang, screen, overlay, showYields, pendingPlacement, inspectedUnitId]);
 
   const getRenderer = useCallback(() => {
     if (!rendererRef.current) rendererRef.current = new DioramaRenderer();
@@ -163,10 +168,10 @@ export function AeternisGame() {
     return camRef.current;
   }, [getBackdrop]);
 
-  const nextRenderTsRef = useRef<number>(0);
+  const forceRepaintRef = useRef<boolean>(false);
 
   const bumpUI = useCallback(() => {
-    nextRenderTsRef.current = 0;
+    forceRepaintRef.current = true;
     setUiTick((n) => n + 1);
   }, []);
 
@@ -260,6 +265,7 @@ export function AeternisGame() {
       cam.vx = 0;
       cam.vy = 0;
       clampCamera(st, cam);
+      forceRepaintRef.current = true;
     },
     [clampCamera, getCam]
   );
@@ -279,7 +285,7 @@ export function AeternisGame() {
       cam.vx = 0;
       cam.vy = 0;
       clampCamera(st, cam);
-      nextRenderTsRef.current = 0;
+      forceRepaintRef.current = true;
     },
     [clampCamera, getCam]
   );
@@ -376,6 +382,7 @@ export function AeternisGame() {
       setUnitPopup(null);
       setTooltipTileKey(null);
       setPendingPlacement(null);
+      setInspectedUnitId(null);
       setScreen('playing');
       setSetup(false);
       saveToSlot('autosave', LOCALES[langRef.current].autosave, fresh, computeScore(fresh, 'player').total);
@@ -504,6 +511,29 @@ export function AeternisGame() {
     return true;
   }, [bumpUI, focusCityView, focusCoord]);
 
+  const focusNextUnitAfterOrder = useCallback(
+    (orderedUnitId?: string): void => {
+      const st = gameStateRef.current;
+      if (!st) return;
+      setUnitPopup(null);
+      setTooltipTileKey(null);
+      setPendingPlacement(null);
+      const nextUnit = getNextUnorderedUnit(st, orderedUnitId);
+      st.selectedSettlementId = null;
+      if (nextUnit) {
+        st.selectedUnitId = nextUnit.id;
+        st.selectedHexKey = hexKey(nextUnit.q, nextUnit.r);
+        sound.play('select');
+        focusCoord(nextUnit);
+      } else {
+        st.selectedUnitId = null;
+        st.selectedHexKey = null;
+      }
+      syncAfterMutation();
+    },
+    [focusCoord, syncAfterMutation]
+  );
+
   const handlePrimaryTurnButton = useCallback(() => {
     if (!focusNextAttention()) {
       handleForceEndTurn();
@@ -532,13 +562,14 @@ export function AeternisGame() {
     reset: resetOrders,
     command,
     commit,
-  } = useUnitOrders(activeGame, uiTick, lang, fxBus, syncAfterMutation, focusNextAttention);
+  } = useUnitOrders(activeGame, uiTick, lang, fxBus, syncAfterMutation, focusNextUnitAfterOrder);
 
   const openOverlay = useCallback(
     (next: OverlayKind) => {
       setUnitPopup(null);
       setTooltipTileKey(null);
       setPendingPlacement(null);
+      setInspectedUnitId(null);
       resetOrders();
       setOverlay(next);
     },
@@ -901,7 +932,9 @@ export function AeternisGame() {
       if (e.key === 'Escape') {
         e.preventDefault();
         sound.play('click');
-        if (overlayRef.current !== 'none') {
+        if (inspectedUnitIdRef.current) {
+          setInspectedUnitId(null);
+        } else if (overlayRef.current !== 'none') {
           openOverlay('none');
         } else if (pendingPlacementRef.current) {
           setPendingPlacement(null);
@@ -1037,10 +1070,9 @@ export function AeternisGame() {
     let rafId = 0;
     let lastTs = performance.now();
     let hasDrawnOnce = false;
-    let prevHovered: string | null = hoveredKeyRef.current;
-    nextRenderTsRef.current = 0;
+    forceRepaintRef.current = true;
     const triggerRepaint = () => {
-      nextRenderTsRef.current = 0;
+      forceRepaintRef.current = true;
     };
     const activeRenderer = getRenderer();
     activeRenderer.setOnAssetLoad(triggerRepaint);
@@ -1048,21 +1080,14 @@ export function AeternisGame() {
 
     const frame = (ts: number) => {
       rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const canvas = canvasRef.current;
       if (!canvas) return;
 
-      const renderer = getRenderer();
-      const cam = getCam();
-      const busy =
-        dragRef.current.active ||
-        keysDownRef.current.size > 0 ||
-        hoveredKeyRef.current !== prevHovered ||
-        renderer.isAnimating(cam);
-
-      if (!busy && ts < nextRenderTsRef.current) return;
-      prevHovered = hoveredKeyRef.current;
-
-      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       const timeSec = ts / 1000;
 
@@ -1074,14 +1099,17 @@ export function AeternisGame() {
       if (sizeChanged) {
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
-      } else if (hasDrawnOnce && overlayRef.current !== 'none') {
+      } else if (hasDrawnOnce && overlayRef.current !== 'none' && !forceRepaintRef.current) {
         return;
       }
+      forceRepaintRef.current = false;
 
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      const renderer = getRenderer();
+      const cam = getCam();
       const isMenu = screenRef.current === 'menu';
       const activeState = isMenu ? getBackdrop() : gameStateRef.current;
       if (!activeState) return;
@@ -1109,7 +1137,6 @@ export function AeternisGame() {
         }
       }
 
-      const renderStart = performance.now();
       renderer.update(activeState, dt, cam);
       if (cam.vx || cam.vy) clampCamera(activeState, cam);
       const selCityView =
@@ -1142,15 +1169,6 @@ export function AeternisGame() {
           : null
       );
       hasDrawnOnce = true;
-      const renderEnd = performance.now();
-      const renderCost = renderEnd - renderStart;
-      const activelyMoving =
-        renderer.isAnimating(cam) || dragRef.current.active || keysDownRef.current.size > 0;
-      if (activelyMoving) {
-        nextRenderTsRef.current = renderCost > 12 ? renderEnd + Math.min(55, renderCost * 1.2) : 0;
-      } else {
-        nextRenderTsRef.current = renderEnd + Math.max(180, renderCost * 4);
-      }
     };
 
     rafId = requestAnimationFrame(frame);
@@ -1170,6 +1188,23 @@ export function AeternisGame() {
     }
     return latest;
   }, [saveSlots]);
+
+  const inspectedUnit =
+    screen === 'playing' && activeGame && overlay === 'none' && inspectedUnitId
+      ? activeGame.units.find((u) => u.id === inspectedUnitId) ?? null
+      : null;
+
+  const handleCenterInspectedUnit = useCallback(
+    (unitId: string) => {
+      const st = gameStateRef.current;
+      const target = st?.units.find((u) => u.id === unitId);
+      if (target) focusCoord(target);
+      sound.play('click');
+      setInspectedUnitId(null);
+    },
+    [focusCoord]
+  );
+
   const L = LOCALES[lang];
   const palette = ERAS[activeGame?.factions.player.era ?? 2];
 
@@ -1296,12 +1331,28 @@ export function AeternisGame() {
                 onSelectUnitOnTile={(unitId) => {
                   const st = gameStateRef.current;
                   if (!st) return;
+                  const unit = st.units.find((u) => u.id === unitId);
                   setPendingPlacement(null);
                   st.selectedUnitId = unitId;
                   st.selectedSettlementId = null;
+                  if (unit) {
+                    st.selectedHexKey = hexKey(unit.q, unit.r);
+                    focusCoord(unit);
+                  }
                   resetOrders();
                   sound.play('select');
                   bumpUI();
+                }}
+                onFocusUnit={(unitId) => {
+                  const st = gameStateRef.current;
+                  if (!st) return;
+                  const unit = st.units.find((u) => u.id === unitId);
+                  if (!unit) return;
+                  setUnitPopup(null);
+                  setTooltipTileKey(null);
+                  focusCoord(unit);
+                  setInspectedUnitId(unit.id);
+                  sound.play('select');
                 }}
                 onSelectCityOnTile={(cityId) => {
                   const st = gameStateRef.current;
@@ -1363,6 +1414,7 @@ export function AeternisGame() {
                 }}
                 onUnitAction={(action) => {
                   setUnitPopup(null);
+                  setInspectedUnitId(null);
                   command(action);
                 }}
                 onPackCamp={(cityId) => {
@@ -1444,10 +1496,14 @@ export function AeternisGame() {
                 onPrimaryTurnButton={() => {
                   setUnitPopup(null);
                   setPendingPlacement(null);
+                  setInspectedUnitId(null);
                   resetOrders();
                   handlePrimaryTurnButton();
                 }}
-                onForceEndTurn={handleForceEndTurn}
+                onForceEndTurn={() => {
+                  setInspectedUnitId(null);
+                  handleForceEndTurn();
+                }}
                 showYields={showYields}
                 onToggleYields={handleToggleYields}
                 onZoomIn={() => {
@@ -1610,6 +1666,21 @@ export function AeternisGame() {
         />
       )}
 
+      {activeGame && inspectedUnit && (
+        <UnitInspectModal
+          key={inspectedUnit.id}
+          state={activeGame}
+          unit={inspectedUnit}
+          lang={lang}
+          onCenterOnUnit={handleCenterInspectedUnit}
+          onPlayFlourishSfx={() => sound.play('select')}
+          onClose={() => {
+            sound.play('click');
+            setInspectedUnitId(null);
+          }}
+        />
+      )}
+
       <HoverTooltip
         state={activeGame}
         tileKey={tooltipTileKey}
@@ -1618,6 +1689,7 @@ export function AeternisGame() {
         allowMapTip={
           screen === 'playing' &&
           overlay === 'none' &&
+          !inspectedUnitId &&
           !unitPopup &&
           !activeGame?.pendingEraBanner &&
           !activeGame?.gameOver

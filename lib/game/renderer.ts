@@ -20,11 +20,11 @@ import { BUILDINGS, getEffectiveBuildingDef, getEffectiveUnitDef, MAX_HEX_BUILDI
 import {
   type MarchStep,
   type OrderView,
+  getMapWorldBounds,
   getNeighbors,
   HEX_DIRS,
   HEX_SIZE,
   HEX_Y_SCALE,
-  hexCorner,
   hexDist,
   hexKey,
   hexToTopWorld,
@@ -73,6 +73,39 @@ export interface CameraState {
   flashAlpha: number;
 }
 
+const HEX_COS = Array.from({ length: 6 }, (_, i) => Math.cos((Math.PI / 3) * i));
+const HEX_SIN = Array.from({ length: 6 }, (_, i) => Math.sin((Math.PI / 3) * i) * HEX_Y_SCALE);
+
+interface ShoreEdge {
+  q: number;
+  r: number;
+  cx: number;
+  cyBottom: number;
+  edge: number;
+}
+
+interface RiverSegment {
+  q: number;
+  r: number;
+  p0x: number;
+  p0y: number;
+  mx: number;
+  my: number;
+  p1x: number;
+  p1y: number;
+}
+
+interface CachedBannerMeta {
+  sig: string;
+  pillW: number;
+  clippedLabel: string;
+  turnsBadge: string;
+  pct: number;
+  accentColor: string;
+  subW: number;
+  hasProducing: boolean;
+}
+
 export class DioramaRenderer {
   private unitVisuals = new Map<string, UnitVisual>();
   private particles: Particle[] = [];
@@ -80,14 +113,50 @@ export class DioramaRenderer {
   private floaters: FloatingText[] = [];
   private smokeTimer = 0;
   private parchment = typeof Image !== 'undefined' ? new Image() : null;
+  private parchmentPatternCanvas: HTMLCanvasElement | null = null;
   private fog: CanvasPattern | null = null;
+  private fogCachePattern: CanvasPattern | null = null;
   private onAssetLoad?: () => void;
   private clouds: { x: number; y: number; r: number; speed: number; alpha: number }[] = [];
+
+  // Offscreen caches for locked 60 FPS
+  private sortedTilesRef: string[] | null = null;
+  private sortedTilesSeed = -1;
+  private sortedTiles: Tile[] = [];
+  private mapBounds: { minX: number; minY: number; w: number; h: number; scale: number } | null = null;
+
+  private terrainCacheCanvas: HTMLCanvasElement | null = null;
+  private terrainCacheKey = '';
+  private cachedShoreEdges: ShoreEdge[] = [];
+  private cachedRiverSegments: RiverSegment[] = [];
+  private cachedWaterTiles: Tile[] = [];
+  private cachedCoastShimmerTiles: Tile[] = [];
+
+  private fogCacheCanvas: HTMLCanvasElement | null = null;
+  private fogCacheKey = '';
+
+  private glowGoldCanvas: HTMLCanvasElement | null = null;
+  private glowCyanCanvas: HTMLCanvasElement | null = null;
+  private cloudSpriteCanvas: HTMLCanvasElement | null = null;
+
+  private yieldGlyphCanvases: HTMLCanvasElement[] | null = null;
+  private yieldStripCache = new Map<string, HTMLCanvasElement>();
+  private tileYieldsCache = new Map<string, { food: number; prod: number; lore: number; gold: number }>();
+  private tileYieldsCacheKey = '';
+
+  private bannerCache = new Map<string, CachedBannerMeta>();
+  private borderPreviewCache: {
+    key: string;
+    value: ReturnType<typeof getNextBorderExpansionPreview>;
+  } | null = null;
 
   constructor() {
     if (this.parchment) {
       this.parchment.onload = () => {
+        this.parchmentPatternCanvas = null;
         this.fog = null;
+        this.fogCachePattern = null;
+        this.fogCacheKey = '';
         this.onAssetLoad?.();
       };
       this.parchment.src = parchmentUrl;
@@ -112,6 +181,12 @@ export class DioramaRenderer {
     this.particles = [];
     this.projectiles = [];
     this.floaters = [];
+    this.sortedTilesRef = null;
+    this.terrainCacheKey = '';
+    this.fogCacheKey = '';
+    this.tileYieldsCacheKey = '';
+    this.bannerCache.clear();
+    this.borderPreviewCache = null;
   }
 
   public isAnimating(cam: CameraState): boolean {
@@ -458,10 +533,11 @@ export class DioramaRenderer {
 
     // Gentle rising cozy campfire / chimney / kiln smoke puffs from visible settlements & districts
     this.smokeTimer += clampedDt;
-    if (this.smokeTimer >= 0.34) {
+    if (this.smokeTimer >= 0.42 && this.particles.length < 110) {
       this.smokeTimer = 0;
       const smokedKeys = new Set<string>();
       for (const s of state.settlements) {
+        if (this.particles.length >= 110) break;
         const t = state.tiles[hexKey(s.q, s.r)];
         if (!t || t.vis !== 2) continue;
         smokedKeys.add(t.key);
@@ -488,6 +564,7 @@ export class DioramaRenderer {
       }
       // Smoke from industrial/kiln district tiles too
       for (const k of state.tileKeys) {
+        if (this.particles.length >= 110) break;
         if (smokedKeys.has(k)) continue;
         const t = state.tiles[k];
         if (!t || t.vis !== 2 || !t.buildings?.length) continue;
@@ -553,6 +630,268 @@ export class DioramaRenderer {
     }
   }
 
+  private ensureSortedTilesAndBounds(state: GameState): Tile[] {
+    if (this.sortedTilesRef !== state.tileKeys || this.sortedTilesSeed !== state.seed) {
+      this.sortedTilesRef = state.tileKeys;
+      this.sortedTilesSeed = state.seed;
+      const all: Tile[] = [];
+      for (let i = 0; i < state.tileKeys.length; i++) {
+        const t = state.tiles[state.tileKeys[i]];
+        if (t) all.push(t);
+      }
+      all.sort((a, b) => {
+        const ya = a.r + a.q * 0.5;
+        const yb = b.r + b.q * 0.5;
+        return ya - yb || a.q - b.q;
+      });
+      this.sortedTiles = all;
+
+      const b = getMapWorldBounds(state);
+      const pad = HEX_SIZE * 2.2;
+      const minX = b.minX - pad;
+      const minY = b.minY - pad;
+      const w = b.maxX - b.minX + pad * 2;
+      const h = b.maxY - b.minY + pad * 2;
+      const scale = Math.min(1.5, 3200 / Math.max(1, w), 3200 / Math.max(1, h));
+      this.mapBounds = { minX, minY, w, h, scale };
+      this.terrainCacheKey = '';
+      this.fogCacheKey = '';
+      this.tileYieldsCacheKey = '';
+      this.borderPreviewCache = null;
+    }
+    return this.sortedTiles;
+  }
+
+  private ensureGlowSprites(): void {
+    if (typeof document === 'undefined') return;
+    if (!this.glowGoldCanvas) {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const gCtx = c.getContext('2d');
+      if (gCtx) {
+        const g = gCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+        g.addColorStop(0, '#fffac2');
+        g.addColorStop(0.32, 'rgba(255, 186, 36, 0.72)');
+        g.addColorStop(1, 'rgba(252, 76, 14, 0)');
+        gCtx.fillStyle = g;
+        gCtx.fillRect(0, 0, 64, 64);
+      }
+      this.glowGoldCanvas = c;
+    }
+    if (!this.glowCyanCanvas) {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const gCtx = c.getContext('2d');
+      if (gCtx) {
+        const g = gCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+        g.addColorStop(0, '#bcffff');
+        g.addColorStop(1, 'rgba(105, 239, 255, 0)');
+        gCtx.fillStyle = g;
+        gCtx.fillRect(0, 0, 64, 64);
+      }
+      this.glowCyanCanvas = c;
+    }
+    if (!this.cloudSpriteCanvas) {
+      const c = document.createElement('canvas');
+      c.width = 160;
+      c.height = 100;
+      const cCtx = c.getContext('2d');
+      if (cCtx) {
+        cCtx.fillStyle = '#fffcf0';
+        cCtx.beginPath();
+        cCtx.arc(80, 48, 34, 0, Math.PI * 2);
+        cCtx.arc(80 + 34 * 0.72, 48 + 34 * 0.14, 34 * 0.72, 0, Math.PI * 2);
+        cCtx.arc(80 - 34 * 0.68, 48 + 34 * 0.2, 34 * 0.65, 0, Math.PI * 2);
+        cCtx.fill();
+      }
+      this.cloudSpriteCanvas = c;
+    }
+  }
+
+  private getCachedBorderPreview(
+    state: GameState,
+    s: Settlement,
+    lang: Language,
+    borderHash: number
+  ): ReturnType<typeof getNextBorderExpansionPreview> {
+    const f = state.factions[s.ownerId];
+    const key = `${s.id}:${s.cultureStored}:${s.cultureNeeded}:${s.pop}:${s.buildings.length}:${f.era}:${f.sparks.length}:${state.turn}:${borderHash}:${s.workedTileKeys?.join(',') ?? ''}:${lang}`;
+    if (!this.borderPreviewCache || this.borderPreviewCache.key !== key) {
+      this.borderPreviewCache = {
+        key,
+        value: getNextBorderExpansionPreview(state, s, lang),
+      };
+    }
+    return this.borderPreviewCache.value;
+  }
+
+  private ensureTerrainCache(
+    state: GameState,
+    allTiles: Tile[],
+    playerEra: EraId,
+    isBackdrop: boolean,
+    terrainKey: string
+  ): void {
+    if (typeof document === 'undefined' || !this.mapBounds) return;
+    if (this.terrainCacheCanvas && this.terrainCacheKey === terrainKey) return;
+
+    const { minX, minY, w, h, scale } = this.mapBounds;
+    const pw = Math.max(1, Math.round(w * scale));
+    const ph = Math.max(1, Math.round(h * scale));
+    if (!this.terrainCacheCanvas) {
+      this.terrainCacheCanvas = document.createElement('canvas');
+    }
+    if (this.terrainCacheCanvas.width !== pw || this.terrainCacheCanvas.height !== ph) {
+      this.terrainCacheCanvas.width = pw;
+      this.terrainCacheCanvas.height = ph;
+    }
+    const tCtx = this.terrainCacheCanvas.getContext('2d');
+    if (!tCtx) return;
+
+    tCtx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
+    tCtx.clearRect(minX, minY, w, h);
+
+    const shoreEdges: ShoreEdge[] = [];
+    const riverSegments: RiverSegment[] = [];
+    const waterTiles: Tile[] = [];
+    const coastShimmerTiles: Tile[] = [];
+
+    // 1. Static hex plateaus, tops & territory tints
+    for (let i = 0; i < allTiles.length; i++) {
+      const t = allTiles[i];
+      if (!isBackdrop && t.vis === 0) continue;
+      this.drawHexBaseStatic(tCtx, state, t, playerEra, isBackdrop, 0);
+
+      if (t.terrain === 'water') {
+        waterTiles.push(t);
+      } else if (t.terrain === 'coast') {
+        if (t.seed > 0.35) coastShimmerTiles.push(t);
+      } else {
+        const base = hexToWorld(t.q, t.r);
+        const elev = tileElevationPx(t.terrain);
+        const cx = base.x;
+        const cy = base.y - elev;
+        const depth = elev + 16;
+        for (let edge = 0; edge < 3; edge++) {
+          const nd = HEX_DIRS[edge];
+          const nt = state.tiles[hexKey(t.q + nd.q, t.r + nd.r)];
+          if (nt && (isBackdrop || nt.vis > 0) && (nt.terrain === 'coast' || nt.terrain === 'water')) {
+            shoreEdges.push({
+              q: t.q,
+              r: t.r,
+              cx,
+              cyBottom: cy + depth - 1,
+              edge,
+            });
+          }
+        }
+      }
+
+      if (t.riverEdges.length > 0) {
+        const top = hexToTopWorld(t);
+        for (const edge of t.riverEdges) {
+          const r = HEX_SIZE - 1.2;
+          const p0x = top.x + r * HEX_COS[edge];
+          const p0y = top.y + r * HEX_SIN[edge];
+          const next = (edge + 1) % 6;
+          const p1x = top.x + r * HEX_COS[next];
+          const p1y = top.y + r * HEX_SIN[next];
+          const mx = (p0x + p1x) * 0.5 + (top.x - (p0x + p1x) * 0.5) * 0.1;
+          const my = (p0y + p1y) * 0.5 + (top.y - (p0y + p1y) * 0.5) * 0.1;
+          riverSegments.push({ q: t.q, r: t.r, p0x, p0y, mx, my, p1x, p1y });
+        }
+      }
+    }
+
+    // 2. Static river base strokes (batched for speed)
+    if (riverSegments.length > 0) {
+      tCtx.save();
+      tCtx.lineCap = 'round';
+      tCtx.lineJoin = 'round';
+      tCtx.beginPath();
+      for (const seg of riverSegments) {
+        tCtx.moveTo(seg.p0x, seg.p0y);
+        tCtx.quadraticCurveTo(seg.mx, seg.my, seg.p1x, seg.p1y);
+      }
+      tCtx.strokeStyle = '#255a6e';
+      tCtx.lineWidth = 9.5;
+      tCtx.stroke();
+      tCtx.strokeStyle = '#5cc7df';
+      tCtx.lineWidth = 6.2;
+      tCtx.stroke();
+      tCtx.restore();
+    }
+
+    // 3. Static roads
+    for (let i = 0; i < allTiles.length; i++) {
+      const t = allTiles[i];
+      if ((!isBackdrop && t.vis === 0) || !t.hasRoad) continue;
+      this.drawRoad(tCtx, state, t);
+    }
+
+    // 4. Territory borders
+    this.drawTerritoryBorders(tCtx, state, allTiles, isBackdrop);
+
+    this.cachedShoreEdges = shoreEdges;
+    this.cachedRiverSegments = riverSegments;
+    this.cachedWaterTiles = waterTiles;
+    this.cachedCoastShimmerTiles = coastShimmerTiles;
+    this.terrainCacheKey = terrainKey;
+  }
+
+  private ensureFogCache(state: GameState, allTiles: Tile[], fogKey: string): void {
+    if (typeof document === 'undefined' || !this.mapBounds) return;
+    if (this.fogCacheCanvas && this.fogCacheKey === fogKey) return;
+
+    const { minX, minY, w, h, scale } = this.mapBounds;
+    const pw = Math.max(1, Math.round(w * scale));
+    const ph = Math.max(1, Math.round(h * scale));
+    if (!this.fogCacheCanvas) {
+      this.fogCacheCanvas = document.createElement('canvas');
+    }
+    if (this.fogCacheCanvas.width !== pw || this.fogCacheCanvas.height !== ph) {
+      this.fogCacheCanvas.width = pw;
+      this.fogCacheCanvas.height = ph;
+      this.fogCachePattern = null;
+    }
+    const fCtx = this.fogCacheCanvas.getContext('2d');
+    if (!fCtx) return;
+
+    fCtx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
+    fCtx.clearRect(minX, minY, w, h);
+
+    if (!this.fogCachePattern) {
+      const patCanvas = this.ensureParchmentPatternCanvas();
+      if (patCanvas) this.fogCachePattern = fCtx.createPattern(patCanvas, 'repeat');
+    }
+    this.drawFogBoundary(fCtx, state, allTiles, this.fogCachePattern ?? '#e2d1ae');
+    this.fogCacheKey = fogKey;
+  }
+
+  private drawCachedLayerCropped(
+    ctx: CanvasRenderingContext2D,
+    cache: HTMLCanvasElement,
+    minVisX: number,
+    maxVisX: number,
+    minVisY: number,
+    maxVisY: number
+  ): void {
+    if (!this.mapBounds) return;
+    const { minX, minY, w, h, scale } = this.mapBounds;
+    const x0 = Math.max(minX, minVisX);
+    const y0 = Math.max(minY, minVisY);
+    const x1 = Math.min(minX + w, maxVisX);
+    const y1 = Math.min(minY + h, maxVisY);
+    if (x1 <= x0 || y1 <= y0) return;
+    const sx = (x0 - minX) * scale;
+    const sy = (y0 - minY) * scale;
+    const sw = (x1 - x0) * scale;
+    const sh = (y1 - y0) * scale;
+    ctx.drawImage(cache, sx, sy, sw, sh, x0, y0, x1 - x0, y1 - y0);
+  }
+
   public render(
     ctx: CanvasRenderingContext2D,
     viewW: number,
@@ -567,6 +906,7 @@ export class DioramaRenderer {
     lang: Language = 'pl',
     cityView?: CityViewRenderOptions | null
   ): void {
+    this.ensureGlowSprites();
     ctx.clearRect(0, 0, viewW, viewH);
 
     // Subtle vintage cartographic rhumb arcs
@@ -575,11 +915,12 @@ export class DioramaRenderer {
     ctx.lineWidth = 1.25;
     const cxScreen = viewW * 0.5;
     const cyScreen = viewH * 0.52;
+    ctx.beginPath();
     for (const r of [240, 420, 620]) {
-      ctx.beginPath();
+      ctx.moveTo(cxScreen + r, cyScreen);
       ctx.arc(cxScreen, cyScreen, r, 0, Math.PI * 2);
-      ctx.stroke();
     }
+    ctx.stroke();
     ctx.restore();
 
     const shakeX = cam.shake > 0 ? (Math.random() - 0.5) * 2 * cam.shake : 0;
@@ -598,19 +939,76 @@ export class DioramaRenderer {
     const minVisY = cam.y - halfH;
     const maxVisY = cam.y + halfH;
 
-    // Sort visible tiles top-to-bottom for authentic 2.5D painter's overlap
+    const allTiles = this.ensureSortedTilesAndBounds(state);
+    const nowMs = performance.now();
+    const playerEra = state.factions.player.era;
+
+    // Single lightweight pass: collect visible tiles (already depth-sorted) + compute exact invalidation hashes
     const visibleTiles: Tile[] = [];
-    for (const k of state.tileKeys) {
-      const t = state.tiles[k];
+    const poppingTiles: Tile[] = [];
+    let terrainHash = 2166136261;
+    let fogHash = 2166136261;
+    let yieldsHash = 2166136261;
+    let borderHash = 2166136261;
+
+    for (let i = 0; i < allTiles.length; i++) {
+      const t = allTiles[i];
+      const visBit = isBackdrop || t.vis > 0 ? 1 : 0;
+      const dryBit = playerEra === 0 && t.richness < 50 ? 1 : 0;
+      const ownerBit =
+        t.ownerId === 'player' ? 1 : t.ownerId === 'rival_1' ? 2 : t.ownerId === 'rival_2' ? 3 : t.ownerId ? 4 : 0;
+      const roadBits = t.hasRoad ? t.roadTier : 0;
+      const impCode =
+        t.improvement === 'farm'
+          ? 1
+          : t.improvement === 'lumber'
+          ? 2
+          : t.improvement === 'pasture'
+          ? 3
+          : t.improvement === 'quarry'
+          ? 4
+          : 0;
+      const resCode = t.resource ? t.resource.charCodeAt(0) : 0;
+      const bCount = t.buildings?.length ?? 0;
+
+      terrainHash = Math.imul(terrainHash ^ (visBit | (dryBit << 1) | (ownerBit << 2) | (roadBits << 5)), 16777619);
+      if (t.settlementId) {
+        terrainHash = Math.imul(
+          terrainHash ^ (t.settlementId.charCodeAt(t.settlementId.length - 1) + (t.settlementId.length << 8)),
+          16777619
+        );
+      }
+      fogHash = Math.imul(fogHash ^ visBit, 16777619);
+      borderHash = Math.imul(borderHash ^ ownerBit, 16777619);
+      yieldsHash = Math.imul(
+        yieldsHash ^ (visBit | (dryBit << 1) | (ownerBit << 2) | (impCode << 5) | (bCount << 8) | (resCode << 11)),
+        16777619
+      );
+
+      if (t.popAnim) {
+        if ((nowMs - t.popAnim) / 360 < 1) {
+          if (isBackdrop || t.vis > 0) poppingTiles.push(t);
+        } else {
+          t.popAnim = undefined;
+        }
+      }
+
       const p = hexToWorld(t.q, t.r);
-      if (p.x < minVisX || p.x > maxVisX || p.y < minVisY || p.y > maxVisY) continue;
-      visibleTiles.push(t);
+      if (p.x >= minVisX && p.x <= maxVisX && p.y >= minVisY && p.y <= maxVisY) {
+        visibleTiles.push(t);
+      }
     }
-    visibleTiles.sort((a, b) => {
-      const ya = a.r + a.q * 0.5;
-      const yb = b.r + b.q * 0.5;
-      return ya - yb || a.q - b.q;
-    });
+
+    const r1Era = state.factions.rival_1?.era ?? 0;
+    const r2Era = state.factions.rival_2?.era ?? 0;
+    const terrainKey = `${state.seed}:${allTiles.length}:${isBackdrop ? 1 : 0}:${playerEra}:${r1Era}:${r2Era}:${state.selectedSettlementId ?? ''}:${terrainHash >>> 0}`;
+    const parchmentReady = this.parchment?.complete && (this.parchment?.naturalWidth ?? 0) > 0 ? 1 : 0;
+    const fogKey = `${state.seed}:${allTiles.length}:${parchmentReady}:${fogHash >>> 0}`;
+
+    this.ensureTerrainCache(state, allTiles, playerEra, isBackdrop, terrainKey);
+    if (!isBackdrop) {
+      this.ensureFogCache(state, allTiles, fogKey);
+    }
 
     // 1. Base ocean backdrop (for menu diorama) or full parchment canvas (for active fog of war)
     if (isBackdrop) {
@@ -619,6 +1017,107 @@ export class DioramaRenderer {
       const fogFill = this.ensureFogPattern(ctx) ?? '#e2d1ae';
       ctx.fillStyle = fogFill;
       ctx.fillRect(minVisX - 80, minVisY - 80, maxVisX - minVisX + 160, maxVisY - minVisY + 160);
+    }
+
+    // 2. Blit pre-rendered static terrain, territory tints, static rivers, roads & borders
+    if (this.terrainCacheCanvas) {
+      this.drawCachedLayerCropped(ctx, this.terrainCacheCanvas, minVisX, maxVisX, minVisY, maxVisY);
+    }
+
+    // Draw any currently bouncing popAnim tiles on top cleanly for 360ms
+    for (let i = 0; i < poppingTiles.length; i++) {
+      const t = poppingTiles[i];
+      const elapsed = (nowMs - (t.popAnim ?? nowMs)) / 360;
+      const popElev = Math.sin(elapsed * Math.PI) * 7;
+      this.drawHexBaseStatic(ctx, state, t, playerEra, isBackdrop, popElev);
+    }
+
+    // Animated water waves clipped to visible explored water hexes
+    if (!isBackdrop && this.cachedWaterTiles.length > 0) {
+      let hasVisWater = false;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < this.cachedWaterTiles.length; i++) {
+        const t = this.cachedWaterTiles[i];
+        const p = hexToWorld(t.q, t.r);
+        if (p.x < minVisX || p.x > maxVisX || p.y < minVisY || p.y > maxVisY) continue;
+        hasVisWater = true;
+        const top = hexToTopWorld(t);
+        ctx.moveTo(top.x + HEX_SIZE * HEX_COS[0], top.y + HEX_SIZE * HEX_SIN[0]);
+        for (let k = 1; k < 6; k++) {
+          ctx.lineTo(top.x + HEX_SIZE * HEX_COS[k], top.y + HEX_SIZE * HEX_SIN[k]);
+        }
+        ctx.closePath();
+      }
+      if (hasVisWater) {
+        ctx.clip();
+        this.drawSeaWaves(ctx, minVisX, maxVisX, minVisY, maxVisY, timeSec);
+      }
+      ctx.restore();
+    }
+
+    // Animated coastal shimmer lines (batched in one stroke)
+    if (this.cachedCoastShimmerTiles.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(240, 253, 255, 0.36)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      let anyCoast = false;
+      for (let i = 0; i < this.cachedCoastShimmerTiles.length; i++) {
+        const t = this.cachedCoastShimmerTiles[i];
+        const p = hexToTopWorld(t);
+        if (p.x < minVisX || p.x > maxVisX || p.y < minVisY || p.y > maxVisY) continue;
+        anyCoast = true;
+        const shimmer = Math.sin(timeSec * 1.9 + t.seed * 12) * 3;
+        ctx.moveTo(p.x - 12 + shimmer, p.y);
+        ctx.quadraticCurveTo(p.x + shimmer, p.y - 3.5, p.x + 12 + shimmer, p.y);
+      }
+      if (anyCoast) ctx.stroke();
+      ctx.restore();
+    }
+
+    // Animated shoreline foam (batched in one stroke)
+    if (this.cachedShoreEdges.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(244, 253, 255, 0.72)';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      let anyShore = false;
+      for (let i = 0; i < this.cachedShoreEdges.length; i++) {
+        const se = this.cachedShoreEdges[i];
+        if (se.cx < minVisX - 90 || se.cx > maxVisX + 90 || se.cyBottom < minVisY - 90 || se.cyBottom > maxVisY + 90) continue;
+        anyShore = true;
+        const radius = HEX_SIZE + 2.5 + Math.sin(timeSec * 2.2 + se.q * 0.9 + se.r * 1.1) * 1.7;
+        const nextEdge = (se.edge + 1) % 6;
+        ctx.moveTo(se.cx + radius * HEX_COS[se.edge], se.cyBottom + radius * HEX_SIN[se.edge]);
+        ctx.lineTo(se.cx + radius * HEX_COS[nextEdge], se.cyBottom + radius * HEX_SIN[nextEdge]);
+      }
+      if (anyShore) ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Animated river water dash glint (batched in one stroke)
+    if (this.cachedRiverSegments.length > 0) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([7, 9]);
+      ctx.lineDashOffset = -timeSec * 16;
+      ctx.strokeStyle = 'rgba(235, 253, 255, 0.72)';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      let anyRiver = false;
+      for (let i = 0; i < this.cachedRiverSegments.length; i++) {
+        const seg = this.cachedRiverSegments[i];
+        if (seg.mx < minVisX - 60 || seg.mx > maxVisX + 60 || seg.my < minVisY - 60 || seg.my > maxVisY + 60) continue;
+        anyRiver = true;
+        ctx.moveTo(seg.p0x, seg.p0y);
+        ctx.quadraticCurveTo(seg.mx, seg.my, seg.p1x, seg.p1y);
+      }
+      if (anyRiver) ctx.stroke();
+      ctx.restore();
     }
 
     // Precompute selected unit reach & lookups
@@ -633,53 +1132,14 @@ export class DioramaRenderer {
       settlementByKey.set(hexKey(s.q, s.r), s);
     }
 
-    const nowMs = performance.now();
-    const playerEra = state.factions.player.era;
-
-    // 2. Draw extruded hex plateau terrain bases + shoreline foam (guarded against hidden water)
-    for (const t of visibleTiles) {
-      if (!isBackdrop && t.vis === 0) continue;
-      this.drawHexBase(ctx, state, t, playerEra, timeSec, nowMs, isBackdrop);
-    }
-
-    // Subtle shimmering waves clipped exclusively to explored deep water
-    if (!isBackdrop) {
-      const hasExploredWater = visibleTiles.some((t) => t.vis > 0 && t.terrain === 'water');
-      if (hasExploredWater) {
-        ctx.save();
-        ctx.beginPath();
-        for (const t of visibleTiles) {
-          if (t.vis === 0 || t.terrain !== 'water') continue;
-          const top = hexToTopWorld(t);
-          for (let i = 0; i < 6; i++) {
-            const p = hexCorner(top.x, top.y, HEX_SIZE, i, HEX_Y_SCALE);
-            if (i === 0) ctx.moveTo(p.x, p.y);
-            else ctx.lineTo(p.x, p.y);
-          }
-          ctx.closePath();
-        }
-        ctx.clip();
-        this.drawSeaWaves(ctx, minVisX, maxVisX, minVisY, maxVisY, timeSec);
-        ctx.restore();
-      }
-    }
-
-    // 3. Draw rivers and roads smoothly on top of hex surfaces
-    for (const t of visibleTiles) {
-      if (!isBackdrop && t.vis === 0) continue;
-      if (t.riverEdges.length > 0) this.drawRivers(ctx, t, timeSec);
-      if (t.hasRoad) this.drawRoad(ctx, state, t);
-    }
-
-    // 4. Organic faction territory border ribbons & worked-hex district overlay for selected city
-    this.drawTerritoryBorders(ctx, state, visibleTiles);
+    // 4. Worked-hex district overlay for selected city
     const selectedCityForOverlay =
       !isBackdrop && state.selectedSettlementId
         ? state.settlements.find((s) => s.id === state.selectedSettlementId) ?? null
         : null;
     const selectedBorderPreview =
       selectedCityForOverlay?.ownerId === 'player'
-        ? getNextBorderExpansionPreview(state, selectedCityForOverlay, lang)
+        ? this.getCachedBorderPreview(state, selectedCityForOverlay, lang, borderHash >>> 0)
         : null;
     const activeCityView =
       !isBackdrop && cityView && selectedCityForOverlay?.ownerId === 'player' && selectedCityForOverlay.id === cityView.settlementId
@@ -687,12 +1147,25 @@ export class DioramaRenderer {
         : null;
     if (activeCityView) {
       const borderCandidateKey = selectedBorderPreview?.tile?.key;
+      ctx.save();
+      ctx.beginPath();
+      let anyDim = false;
       for (const t of visibleTiles) {
         if (t.vis === 0) continue;
         if (t.settlementId !== activeCityView.id && t.key !== borderCandidateKey) {
-          this.fillHexTop(ctx, t, 'rgba(34, 24, 15, 0.36)');
+          anyDim = true;
+          const top = hexToTopWorld(t);
+          const r = HEX_SIZE - 0.3;
+          ctx.moveTo(top.x + r * HEX_COS[0], top.y + r * HEX_SIN[0]);
+          for (let k = 1; k < 6; k++) ctx.lineTo(top.x + r * HEX_COS[k], top.y + r * HEX_SIN[k]);
+          ctx.closePath();
         }
       }
+      if (anyDim) {
+        ctx.fillStyle = 'rgba(34, 24, 15, 0.36)';
+        ctx.fill();
+      }
+      ctx.restore();
     }
     if (selectedCityForOverlay) {
       this.drawSelectedCityDistrictOverlay(
@@ -728,9 +1201,12 @@ export class DioramaRenderer {
     // 6. Animated trade caravans peacefully hauling cargo along stone roads
     this.drawTradeCaravans(ctx, state, timeSec);
 
-    const occupied = new Set(
-      state.units.filter((u) => state.tiles[hexKey(u.q, u.r)]?.vis === 2).map((u) => hexKey(u.q, u.r))
-    );
+    const occupied = new Set<string>();
+    for (let i = 0; i < state.units.length; i++) {
+      const u = state.units[i];
+      const uk = hexKey(u.q, u.r);
+      if (state.tiles[uk]?.vis === 2) occupied.add(uk);
+    }
     const activeConstructions = new Map<string, { settlement: Settlement; item: ProductionItem }>();
     for (const s of state.settlements) {
       if (s.producing?.kind === 'building') {
@@ -739,8 +1215,9 @@ export class DioramaRenderer {
       }
     }
 
-    // Keep scenery to the sides of occupied tiles so the moving piece is readable.
-    for (const t of visibleTiles) {
+    // 7. Scenery, improvements, resources, districts, settlements & shroud dim
+    for (let i = 0; i < visibleTiles.length; i++) {
+      const t = visibleTiles[i];
       if (!isBackdrop && t.vis === 0) continue;
       const city = settlementByKey.get(t.key);
       const construction = activeConstructions.get(t.key);
@@ -761,18 +1238,31 @@ export class DioramaRenderer {
       if (construction && (isBackdrop || t.vis === 2)) {
         this.drawConstructionSite(ctx, t, construction.item, timeSec, Boolean(city));
       }
-      // Subtle cool parchment veil over previously scouted shroud hexes
-      if (!isBackdrop && t.vis === 1) {
-        this.fillHexTop(ctx, t, 'rgba(54, 46, 36, 0.34)');
-      }
     }
 
-    // 6b. Living miniature citizens moving between centers, districts, and worked hexes
-    this.drawLivingCitizens(ctx, state, timeSec, isBackdrop);
-
-    // 7b. Post-terrain Fog of War mask + soft cartographic cloud fringe along explored frontier
+    // Batched cool parchment veil over previously scouted shroud hexes (vis === 1)
     if (!isBackdrop) {
-      this.drawFogBoundary(ctx, state, visibleTiles);
+      ctx.beginPath();
+      let hasShroud = false;
+      const r = HEX_SIZE - 0.3;
+      for (let i = 0; i < visibleTiles.length; i++) {
+        const t = visibleTiles[i];
+        if (t.vis !== 1) continue;
+        hasShroud = true;
+        const top = hexToTopWorld(t);
+        ctx.moveTo(top.x + r * HEX_COS[0], top.y + r * HEX_SIN[0]);
+        for (let k = 1; k < 6; k++) ctx.lineTo(top.x + r * HEX_COS[k], top.y + r * HEX_SIN[k]);
+        ctx.closePath();
+      }
+      if (hasShroud) {
+        ctx.fillStyle = 'rgba(54, 46, 36, 0.34)';
+        ctx.fill();
+      }
+
+      // 7b. Blit pre-rendered Fog of War mask + soft cartographic cloud fringe along explored frontier
+      if (this.fogCacheCanvas) {
+        this.drawCachedLayerCropped(ctx, this.fogCacheCanvas, minVisX, maxVisX, minVisY, maxVisY);
+      }
     }
 
     // 8. Numbered turn stops for both proposed and already accepted routes
@@ -812,26 +1302,42 @@ export class DioramaRenderer {
     }
 
     // 9. Depth-sorted cel-shaded unit figurines
-    const visibleUnits = state.units.filter((u) => {
-      if (u.ownerId === 'player' || isBackdrop) return true;
-      const t = state.tiles[hexKey(u.q, u.r)];
-      return t?.vis === 2;
-    });
+    const visibleUnits: Unit[] = [];
+    for (let i = 0; i < state.units.length; i++) {
+      const u = state.units[i];
+      if (!isBackdrop && u.ownerId !== 'player') {
+        const t = state.tiles[hexKey(u.q, u.r)];
+        if (t?.vis !== 2) continue;
+      }
+      const vis = this.getOrCreateVisual(state, u);
+      if (vis.x < minVisX - 40 || vis.x > maxVisX + 40 || vis.y < minVisY - 40 || vis.y > maxVisY + 40) continue;
+      visibleUnits.push(u);
+    }
     visibleUnits.sort((a, b) => {
-      const va = this.getOrCreateVisual(state, a);
-      const vb = this.getOrCreateVisual(state, b);
+      const va = this.unitVisuals.get(a.id)!;
+      const vb = this.unitVisuals.get(b.id)!;
       return va.y - vb.y;
     });
-    for (const u of visibleUnits) {
-      const vis = this.getOrCreateVisual(state, u);
+    for (let i = 0; i < visibleUnits.length; i++) {
+      const u = visibleUnits[i];
+      const vis = this.unitVisuals.get(u.id)!;
       const isSelected = !isBackdrop && u.id === state.selectedUnitId;
       this.drawUnit(ctx, state, u, vis, isSelected, timeSec, isBackdrop);
     }
 
-    // 10. Civ-style hex yield icons drawn above units so occupied tiles stay readable
+    // 10. Civ-style hex yield icons drawn above units using cached micro-sprites
     if (showYields && !isBackdrop) {
       const worked = getWorkedTileKeys(state, 'player');
-      this.drawTileYields(ctx, state, visibleTiles, settlementByKey, occupied, worked, cam.zoom);
+      this.drawTileYields(
+        ctx,
+        state,
+        visibleTiles,
+        settlementByKey,
+        occupied,
+        worked,
+        cam.zoom,
+        `${state.seed}:${playerEra}:${state.factions.player.sparks.length}:${state.factions.player.presetId}:${yieldsHash >>> 0}`
+      );
     }
 
     // 11. Floating settlement nameplate banners (above fog fringe for crisp legibility)
@@ -839,6 +1345,8 @@ export class DioramaRenderer {
       const t = state.tiles[hexKey(s.q, s.r)];
       if (!t || t.vis === 0) continue;
       if (!isBackdrop && t.vis < 1) continue;
+      const tp = hexToWorld(t.q, t.r);
+      if (tp.x < minVisX - 80 || tp.x > maxVisX + 80 || tp.y < minVisY - 80 || tp.y > maxVisY + 80) continue;
       const isSel = !isBackdrop && state.selectedSettlementId === s.id;
       const hasEnemyInRange =
         !isBackdrop &&
@@ -867,14 +1375,20 @@ export class DioramaRenderer {
     this.drawFloaters(ctx);
 
     // 14. Wispy high-altitude translucent decorative clouds drifting softly across the diorama
-    for (const c of this.clouds) {
+    if (this.cloudSpriteCanvas) {
       ctx.save();
-      ctx.fillStyle = `rgba(255, 252, 240, ${c.alpha})`;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-      ctx.arc(c.x + c.r * 0.72, c.y + c.r * 0.14, c.r * 0.72, 0, Math.PI * 2);
-      ctx.arc(c.x - c.r * 0.68, c.y + c.r * 0.2, c.r * 0.65, 0, Math.PI * 2);
-      ctx.fill();
+      for (const c of this.clouds) {
+        if (c.x < minVisX - 120 || c.x > maxVisX + 120 || c.y < minVisY - 120 || c.y > maxVisY + 120) continue;
+        const scaleC = c.r / 34;
+        ctx.globalAlpha = c.alpha;
+        ctx.drawImage(
+          this.cloudSpriteCanvas,
+          c.x - 80 * scaleC,
+          c.y - 48 * scaleC,
+          160 * scaleC,
+          100 * scaleC
+        );
+      }
       ctx.restore();
     }
 
@@ -906,25 +1420,25 @@ export class DioramaRenderer {
     const stepY = 76;
     const sx = Math.floor(minX / stepX) * stepX;
     const sy = Math.floor(minY / stepY) * stepY;
+    ctx.beginPath();
     for (let y = sy; y <= maxY; y += stepY) {
+      const rowOff = (Math.abs(y / stepY) % 2) * stepX * 0.5;
       for (let x = sx; x <= maxX; x += stepX) {
-        const ox = ((Math.abs(y / stepY) % 2) * stepX) * 0.5 + Math.sin(timeSec * 0.9 + y * 0.02 + x * 0.01) * 9;
-        ctx.beginPath();
+        const ox = rowOff + Math.sin(timeSec * 0.9 + y * 0.02 + x * 0.01) * 9;
         ctx.moveTo(x + ox, y);
         ctx.quadraticCurveTo(x + ox + 11, y - 4, x + ox + 22, y);
         ctx.quadraticCurveTo(x + ox + 33, y + 4, x + ox + 42, y - 1);
-        ctx.stroke();
       }
     }
+    ctx.stroke();
     ctx.restore();
   }
 
   private hexPath(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number): void {
     ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const pt = hexCorner(cx, cy, radius, i, HEX_Y_SCALE);
-      if (i === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
+    ctx.moveTo(cx + radius * HEX_COS[0], cy + radius * HEX_SIN[0]);
+    for (let i = 1; i < 6; i++) {
+      ctx.lineTo(cx + radius * HEX_COS[i], cy + radius * HEX_SIN[i]);
     }
     ctx.closePath();
   }
@@ -1025,42 +1539,34 @@ export class DioramaRenderer {
     };
   }
 
-  private drawHexBase(
+  private drawHexBaseStatic(
     ctx: CanvasRenderingContext2D,
     state: GameState,
     t: Tile,
     playerEra: EraId,
-    timeSec: number,
-    nowMs: number,
-    isBackdrop = false
+    isBackdrop: boolean,
+    popElev: number
   ): void {
     const base = hexToWorld(t.q, t.r);
-    let elev = tileElevationPx(t.terrain);
-    if (t.popAnim) {
-      const elapsed = (nowMs - t.popAnim) / 360;
-      if (elapsed < 1) {
-        elev += Math.sin(elapsed * Math.PI) * 7;
-      } else {
-        t.popAnim = undefined;
-      }
-    }
-
+    const elev = tileElevationPx(t.terrain) + popElev;
     const cx = base.x;
     const cy = base.y - elev;
     const cols = this.getTileColors(t, playerEra);
     const isLand = t.terrain !== 'water' && t.terrain !== 'coast';
 
-    const depth = isLand ? elev + 16 : 8;
-    const cliffColors = [cols.cliffC, cols.cliffB, cols.cliffA];
     if (isLand) {
+      const depth = elev + 16;
+      const cliffColors = [cols.cliffC, cols.cliffB, cols.cliffA];
       for (let edge = 0; edge < 3; edge++) {
-        const p0 = hexCorner(cx, cy, HEX_SIZE, edge, HEX_Y_SCALE);
-        const p1 = hexCorner(cx, cy, HEX_SIZE, edge + 1, HEX_Y_SCALE);
+        const p0x = cx + HEX_SIZE * HEX_COS[edge];
+        const p0y = cy + HEX_SIZE * HEX_SIN[edge];
+        const p1x = cx + HEX_SIZE * HEX_COS[edge + 1];
+        const p1y = cy + HEX_SIZE * HEX_SIN[edge + 1];
         ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.lineTo(p1.x, p1.y + depth);
-        ctx.lineTo(p0.x, p0.y + depth);
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(p1x, p1y + depth);
+        ctx.lineTo(p0x, p0y + depth);
         ctx.closePath();
         ctx.fillStyle = cliffColors[edge];
         ctx.fill();
@@ -1069,28 +1575,11 @@ export class DioramaRenderer {
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y + 5.5);
-        ctx.lineTo(p1.x, p1.y + 5.5);
+        ctx.moveTo(p0x, p0y + 5.5);
+        ctx.lineTo(p1x, p1y + 5.5);
         ctx.strokeStyle = 'rgba(255, 240, 210, 0.22)';
         ctx.lineWidth = 1.6;
         ctx.stroke();
-      }
-
-      const foamOffset = 2.5 + Math.sin(timeSec * 2.2 + t.q * 0.9 + t.r * 1.1) * 1.7;
-      for (let edge = 0; edge < 3; edge++) {
-        const nd = HEX_DIRS[edge];
-        const nt = state.tiles[hexKey(t.q + nd.q, t.r + nd.r)];
-        if (nt && (isBackdrop || nt.vis > 0) && (nt.terrain === 'coast' || nt.terrain === 'water')) {
-          const p0 = hexCorner(cx, cy + depth - 1, HEX_SIZE + foamOffset, edge, HEX_Y_SCALE);
-          const p1 = hexCorner(cx, cy + depth - 1, HEX_SIZE + foamOffset, edge + 1, HEX_Y_SCALE);
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
-          ctx.strokeStyle = 'rgba(244, 253, 255, 0.72)';
-          ctx.lineWidth = 3.2;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-        }
       }
     }
 
@@ -1099,38 +1588,25 @@ export class DioramaRenderer {
     ctx.fill();
 
     if (isLand) {
+      const hr = HEX_SIZE - 2.2;
       ctx.beginPath();
-      const c2 = hexCorner(cx, cy, HEX_SIZE - 2.2, 2, HEX_Y_SCALE);
-      const c3 = hexCorner(cx, cy, HEX_SIZE - 2.2, 3, HEX_Y_SCALE);
-      const c4 = hexCorner(cx, cy, HEX_SIZE - 2.2, 4, HEX_Y_SCALE);
-      const c5 = hexCorner(cx, cy, HEX_SIZE - 2.2, 5, HEX_Y_SCALE);
-      ctx.moveTo(c2.x, c2.y);
-      ctx.lineTo(c3.x, c3.y);
-      ctx.lineTo(c4.x, c4.y);
-      ctx.lineTo(c5.x, c5.y);
+      ctx.moveTo(cx + hr * HEX_COS[2], cy + hr * HEX_SIN[2]);
+      ctx.lineTo(cx + hr * HEX_COS[3], cy + hr * HEX_SIN[3]);
+      ctx.lineTo(cx + hr * HEX_COS[4], cy + hr * HEX_SIN[4]);
+      ctx.lineTo(cx + hr * HEX_COS[5], cy + hr * HEX_SIN[5]);
       ctx.strokeStyle = cols.hi;
       ctx.lineWidth = 3.2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.stroke();
 
+      const sr = HEX_SIZE - 2;
       ctx.beginPath();
-      const c0 = hexCorner(cx, cy, HEX_SIZE - 2, 0, HEX_Y_SCALE);
-      const c1 = hexCorner(cx, cy, HEX_SIZE - 2, 1, HEX_Y_SCALE);
-      ctx.moveTo(c0.x, c0.y);
-      ctx.lineTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
+      ctx.moveTo(cx + sr * HEX_COS[0], cy + sr * HEX_SIN[0]);
+      ctx.lineTo(cx + sr * HEX_COS[1], cy + sr * HEX_SIN[1]);
+      ctx.lineTo(cx + sr * HEX_COS[2], cy + sr * HEX_SIN[2]);
       ctx.strokeStyle = cols.shade;
       ctx.lineWidth = 2.8;
-      ctx.stroke();
-    } else if (t.terrain === 'coast' && t.seed > 0.35) {
-      const shimmer = Math.sin(timeSec * 1.9 + t.seed * 12) * 3;
-      ctx.beginPath();
-      ctx.moveTo(cx - 12 + shimmer, cy);
-      ctx.quadraticCurveTo(cx + shimmer, cy - 3.5, cx + 12 + shimmer, cy);
-      ctx.strokeStyle = 'rgba(240, 253, 255, 0.36)';
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
       ctx.stroke();
     }
 
@@ -1150,38 +1626,6 @@ export class DioramaRenderer {
         ctx.fill();
       }
     }
-  }
-
-  private drawRivers(ctx: CanvasRenderingContext2D, t: Tile, timeSec: number): void {
-    const top = hexToTopWorld(t);
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const edge of t.riverEdges) {
-      const p0 = hexCorner(top.x, top.y, HEX_SIZE - 1.2, edge, HEX_Y_SCALE);
-      const p1 = hexCorner(top.x, top.y, HEX_SIZE - 1.2, (edge + 1) % 6, HEX_Y_SCALE);
-      const mx = (p0.x + p1.x) * 0.5 + (top.x - (p0.x + p1.x) * 0.5) * 0.1;
-      const my = (p0.y + p1.y) * 0.5 + (top.y - (p0.y + p1.y) * 0.5) * 0.1;
-
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.quadraticCurveTo(mx, my, p1.x, p1.y);
-      ctx.strokeStyle = '#255a6e';
-      ctx.lineWidth = 9.5;
-      ctx.stroke();
-
-      ctx.strokeStyle = '#5cc7df';
-      ctx.lineWidth = 6.2;
-      ctx.stroke();
-
-      ctx.setLineDash([7, 9]);
-      ctx.lineDashOffset = -timeSec * 16;
-      ctx.strokeStyle = 'rgba(235, 253, 255, 0.72)';
-      ctx.lineWidth = 1.9;
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    ctx.restore();
   }
 
   private drawRoad(ctx: CanvasRenderingContext2D, state: GameState, t: Tile): void {
@@ -1223,16 +1667,17 @@ export class DioramaRenderer {
     ctx.restore();
   }
 
-  private drawTerritoryBorders(ctx: CanvasRenderingContext2D, state: GameState, tiles: Tile[]): void {
+  private drawTerritoryBorders(ctx: CanvasRenderingContext2D, state: GameState, tiles: Tile[], isBackdrop = false): void {
     ctx.save();
     ctx.lineCap = 'round';
+    const br = HEX_SIZE - 4.2;
     for (const t of tiles) {
-      if (!t.ownerId || t.vis === 0) continue;
+      if (!t.ownerId || (!isBackdrop && t.vis === 0)) continue;
       const f = state.factions[t.ownerId];
       if (!f) continue;
       const top = hexToTopWorld(t);
       const isNomadic = f.era === 0;
-      const isSelectedCity = Boolean(state.selectedSettlementId && t.settlementId === state.selectedSettlementId);
+      const isSelectedCity = Boolean(!isBackdrop && state.selectedSettlementId && t.settlementId === state.selectedSettlementId);
 
       for (let d = 0; d < 6; d++) {
         const nd = HEX_DIRS[d];
@@ -1246,15 +1691,17 @@ export class DioramaRenderer {
 
         if (sameOwner && !diffCity) continue;
 
-        const p0 = hexCorner(top.x, top.y, HEX_SIZE - 4.2, d, HEX_Y_SCALE);
-        const p1 = hexCorner(top.x, top.y, HEX_SIZE - 4.2, (d + 1) % 6, HEX_Y_SCALE);
+        const p0x = top.x + br * HEX_COS[d];
+        const p0y = top.y + br * HEX_SIN[d];
+        const next = (d + 1) % 6;
+        const p1x = top.x + br * HEX_COS[next];
+        const p1y = top.y + br * HEX_SIN[next];
 
         ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
 
         if (diffCity) {
-          // Crisp internal city-to-city dashed divider inside the same civilization
           ctx.setLineDash([4, 5]);
           ctx.strokeStyle = 'rgba(42, 30, 23, 0.55)';
           ctx.lineWidth = isSelectedCity ? 3.0 : 2.2;
@@ -1467,11 +1914,13 @@ export class DioramaRenderer {
     ctx.save();
     ctx.translate(x + (busy ? 25 : t.terrain === 'hills' ? 9 : 0), y + (busy ? 3 : 14));
     if (t.resource === 'relic') {
-      const glow = ctx.createRadialGradient(0, -16, 2, 0, -16, 29);
-      glow.addColorStop(0, '#bcffff');
-      glow.addColorStop(1, 'rgba(105,239,255,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(-30, -45, 60, 60);
+      if (this.glowCyanCanvas) {
+        const pulse = 0.86 + Math.sin(timeSec * 3.1 + t.seed * 7) * 0.14;
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.drawImage(this.glowCyanCanvas, -30, -45, 60, 60);
+        ctx.restore();
+      }
       drawSprite(ctx, 'tech-megaliths', 0, 0, 34, 42);
       for (let i = 0; i < 3; i++) {
         const angle = timeSec * 2.1 + i * 2.1;
@@ -1861,12 +2310,14 @@ export class DioramaRenderer {
     seed: number
   ): void {
     if (bId === 'kiln' || bId === 'foundry' || bId === 'drying_rack' || bId === 'fire_pit' || bId === 'smoke_lodge') {
-      const flicker = 0.65 + Math.sin(time * 9.5 + seed * 7) * 0.25;
-      const g = ctx.createRadialGradient(bx, by - 9, 1, bx, by - 9, bId === 'fire_pit' ? 14 : 12);
-      g.addColorStop(0, `rgba(255, 215, 110, ${0.76 * flicker})`);
-      g.addColorStop(1, 'rgba(255, 95, 25, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(bx - 14, by - 23, 28, 26);
+      if (this.glowGoldCanvas) {
+        const flicker = 0.65 + Math.sin(time * 9.5 + seed * 7) * 0.25;
+        const r = bId === 'fire_pit' ? 14 : 12;
+        ctx.save();
+        ctx.globalAlpha = 0.78 * flicker;
+        ctx.drawImage(this.glowGoldCanvas, bx - r, by - 9 - r, r * 2, r * 2);
+        ctx.restore();
+      }
 
       if (bId === 'fire_pit') {
         const sparkLift = (time * 1.4 + seed) % 1;
@@ -2041,7 +2492,6 @@ export class DioramaRenderer {
     drawSprite(ctx, `building-${item.id as BuildingId}`, 0, 2, 26, 28);
     ctx.globalAlpha = 1;
 
-    // Progress spark & animated hammer tap flash
     if (swing > 0.65) {
       ctx.fillStyle = '#ffe066';
       ctx.beginPath();
@@ -2049,94 +2499,6 @@ export class DioramaRenderer {
       ctx.fill();
     }
     ctx.restore();
-  }
-
-  private drawLivingCitizens(
-    ctx: CanvasRenderingContext2D,
-    state: GameState,
-    timeSec: number,
-    isBackdrop: boolean
-  ): void {
-    ctx.save();
-    for (const s of state.settlements) {
-      const centerTile = state.tiles[hexKey(s.q, s.r)];
-      if (!centerTile || (!isBackdrop && centerTile.vis !== 2)) continue;
-      const f = state.factions[s.ownerId];
-      const centerPos = hexToTopWorld(centerTile);
-
-      const worked = getSettlementWorkedTiles(state, s).filter((t) => isBackdrop || t.vis === 2);
-      const districtTiles = state.tileKeys
-        .map((k) => state.tiles[k])
-        .filter((t) => t.settlementId === s.id && t.key !== centerTile.key && (t.buildings?.length ?? 0) > 0 && (isBackdrop || t.vis === 2));
-
-      const destinations: Tile[] = [];
-      for (const wt of worked) destinations.push(wt);
-      for (const dt of districtTiles) {
-        if (!destinations.some((x) => x.key === dt.key)) destinations.push(dt);
-      }
-      if (destinations.length === 0) {
-        // Patrol / hustle right around camp/city center
-        for (let i = 0; i < Math.min(2, s.pop); i++) {
-          const ang = timeSec * 1.1 + i * Math.PI + s.q;
-          const vx = centerPos.x + Math.cos(ang) * 18;
-          const vy = centerPos.y + 8 + Math.sin(ang) * 8;
-          this.drawTinyCitizen(ctx, vx, vy, f.colorLight, timeSec + i, i % 2 === 0);
-        }
-        continue;
-      }
-
-      const walkerCount = Math.min(4, Math.max(1, destinations.length));
-      for (let i = 0; i < walkerCount; i++) {
-        const dest = destinations[i % destinations.length];
-        const destPos = hexToTopWorld(dest);
-        const phase = (timeSec * 0.24 + i * 0.37 + s.q * 0.19) % 2;
-        const u = phase <= 1 ? phase : 2 - phase;
-        const vx = centerPos.x + (destPos.x - centerPos.x) * u;
-        const vy = centerPos.y + 7 + (destPos.y - centerPos.y) * u;
-        this.drawTinyCitizen(ctx, vx, vy, f.colorLight, timeSec * 1.3 + i, phase > 1);
-      }
-    }
-    ctx.restore();
-  }
-
-  private drawTinyCitizen(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    tunicColor: string,
-    phase: number,
-    carrying: boolean
-  ): void {
-    const step = Math.abs(Math.sin(phase * 7.5)) * 1.8;
-    ctx.fillStyle = 'rgba(42, 30, 23, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + 2, 3.2, 1.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Body
-    ctx.fillStyle = tunicColor;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.roundRect(x - 2.3, y - 5.2 - step, 4.6, 5.4, 1.8);
-    ctx.fill();
-    ctx.stroke();
-
-    // Head
-    ctx.fillStyle = '#f5d2ac';
-    ctx.beginPath();
-    ctx.arc(x, y - 7.1 - step, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Small bundle of grain/wood on return trip
-    if (carrying) {
-      ctx.fillStyle = '#e7b952';
-      ctx.beginPath();
-      ctx.arc(x + 2.8, y - 4.4 - step, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
   }
 
   private drawSettlement(
@@ -2188,16 +2550,15 @@ export class DioramaRenderer {
       drawSprite(ctx, `building-${id}`, slot.ox, slot.oy, 27, 31);
       this.drawBuildingFx(ctx, id, slot.ox, slot.oy, time, t.seed + i * 0.41);
     });
-    if (f.era === 0 || wonder) {
+    if ((f.era === 0 || wonder) && this.glowGoldCanvas) {
       const flicker = 1.4 * Math.sin(time * 11 + t.seed * 3) + 0.7 * Math.sin(time * 21);
       const gx = f.era === 0 ? -7 : 0;
       const gy = f.era === 0 ? 6 : 14 - size;
-      const halo = ctx.createRadialGradient(gx, gy, 1, gx, gy, 13 + flicker);
-      halo.addColorStop(0, '#fffac2');
-      halo.addColorStop(0.3, 'rgba(255,186,36,.63)');
-      halo.addColorStop(1, 'rgba(252,76,14,0)');
-      ctx.fillStyle = halo;
-      ctx.fillRect(gx - 16, gy - 16, 32, 32);
+      const rad = 14 + flicker;
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(this.glowGoldCanvas, gx - rad, gy - rad, rad * 2, rad * 2);
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -2221,6 +2582,82 @@ export class DioramaRenderer {
     ctx.restore();
   }
 
+  private getBannerMeta(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    s: Settlement,
+    isBackdrop: boolean,
+    lang: Language
+  ): CachedBannerMeta {
+    const f = state.factions[s.ownerId];
+    const qCount = s.productionQueue?.length ?? 0;
+    const workedSig = s.workedTileKeys?.join(',') ?? '';
+    const sig = `${s.name}:${s.pop}:${s.buildings.length}:${s.producing?.kind ?? ''}:${s.producing?.id ?? ''}:${s.producing?.progress ?? 0}:${s.producing?.targetHexKey ?? ''}:${qCount}:${workedSig}:${f.era}:${f.sparks.length}:${f.presetId}:${state.tradeRoutes.length}:${isBackdrop ? 1 : 0}:${lang}`;
+    const existing = this.bannerCache.get(s.id);
+    if (existing && existing.sig === sig) return existing;
+
+    const L = LOCALES[lang];
+    ctx.font = '800 11.5px "Nunito Variable", system-ui, sans-serif';
+    const textW = ctx.measureText(s.name).width;
+    const pillW = Math.max(70, textW + 38);
+
+    let clippedLabel = L.idle;
+    let turnsBadge = '';
+    let pct = 0;
+    let accentColor = '#9b8362';
+    let subW = 0;
+    const hasProducing = Boolean(s.producing);
+
+    if (s.ownerId === 'player' || isBackdrop) {
+      let labelText = L.idle;
+      if (s.producing) {
+        const sy = getSettlementYields(state, s);
+        const isWonder =
+          s.producing.kind === 'building' &&
+          Boolean(getEffectiveBuildingDef(f.presetId, s.producing.id as BuildingId).isWonder);
+        const prodName =
+          s.producing.kind === 'building'
+            ? getLocalizedBuildingInfo(lang, f.presetId, s.producing.id as BuildingId).name
+            : getLocalizedUnitInfo(lang, f.presetId, s.producing.id as UnitType).name;
+        const rate = isWonder && f.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
+        const turnsLeft = Math.max(1, Math.ceil((s.producing.cost - s.producing.progress) / Math.max(1, rate)));
+        const whereLabel =
+          s.producing.kind === 'building' && s.producing.targetHexKey
+            ? ` @ ${getSettlementHexLabel(state, s, s.producing.targetHexKey, lang)}`
+            : '';
+        labelText = `${prodName}${whereLabel}`;
+        turnsBadge = `${turnsLeft}${L.turnShort}${qCount > 0 ? ` +${qCount}` : ''}`;
+        pct = Math.min(1, s.producing.progress / Math.max(1, s.producing.cost));
+        accentColor = isWonder ? '#ffd43b' : '#f09c38';
+      }
+
+      ctx.font = '800 8.9px "Nunito Variable", system-ui, sans-serif';
+      const maxLabelW = 130;
+      clippedLabel = labelText;
+      if (ctx.measureText(clippedLabel).width > maxLabelW) {
+        while (clippedLabel.length > 4 && ctx.measureText(`${clippedLabel}…`).width > maxLabelW) {
+          clippedLabel = clippedLabel.slice(0, -1);
+        }
+        clippedLabel = `${clippedLabel}…`;
+      }
+      const badgeW = turnsBadge ? ctx.measureText(turnsBadge).width + 8 : 0;
+      subW = Math.max(pillW - 6, ctx.measureText(clippedLabel).width + badgeW + 18);
+    }
+
+    const meta: CachedBannerMeta = {
+      sig,
+      pillW,
+      clippedLabel,
+      turnsBadge,
+      pct,
+      accentColor,
+      subW,
+      hasProducing,
+    };
+    this.bannerCache.set(s.id, meta);
+    return meta;
+  }
+
   private drawSettlementBanner(
     ctx: CanvasRenderingContext2D,
     state: GameState,
@@ -2232,14 +2669,12 @@ export class DioramaRenderer {
     lang: Language
   ): void {
     const f = state.factions[s.ownerId];
-    const L = LOCALES[lang];
     const { x, y } = hexToTopWorld(t);
     const by = y + 26;
 
     ctx.save();
-    ctx.font = '800 11.5px "Nunito Variable", system-ui, sans-serif';
-    const textW = ctx.measureText(s.name).width;
-    const pillW = Math.max(70, textW + 38);
+    const meta = this.getBannerMeta(ctx, state, s, isBackdrop, lang);
+    const pillW = meta.pillW;
     const pillH = 20;
 
     ctx.fillStyle = INK;
@@ -2306,48 +2741,10 @@ export class DioramaRenderer {
     // Production sub-banner for player cities (and diorama backdrop cities) showing what, where, and turns left
     if (s.ownerId === 'player' || isBackdrop) {
       const subY = by + pillH * 0.5 + (s.hp < s.maxHp ? 15.5 : 10.5);
-      const qCount = s.productionQueue?.length ?? 0;
-      let labelText = L.idle;
-      let turnsBadge = '';
-      let pct = 0;
-      let accentColor = '#9b8362';
-
-      if (s.producing) {
-        const sy = getSettlementYields(state, s);
-        const isWonder =
-          s.producing.kind === 'building' &&
-          Boolean(getEffectiveBuildingDef(f.presetId, s.producing.id as BuildingId).isWonder);
-        const prodName =
-          s.producing.kind === 'building'
-            ? getLocalizedBuildingInfo(lang, f.presetId, s.producing.id as BuildingId).name
-            : getLocalizedUnitInfo(lang, f.presetId, s.producing.id as UnitType).name;
-        const rate =
-          isWonder && f.sparks.includes('architecture') ? Math.ceil(sy.prod * 1.15) : sy.prod;
-        const turnsLeft = Math.max(1, Math.ceil((s.producing.cost - s.producing.progress) / Math.max(1, rate)));
-        const whereLabel =
-          s.producing.kind === 'building' && s.producing.targetHexKey
-            ? ` @ ${getSettlementHexLabel(state, s, s.producing.targetHexKey, lang)}`
-            : '';
-        labelText = `${prodName}${whereLabel}`;
-        turnsBadge = `${turnsLeft}${L.turnShort}${qCount > 0 ? ` +${qCount}` : ''}`;
-        pct = Math.min(1, s.producing.progress / Math.max(1, s.producing.cost));
-        accentColor = isWonder ? '#ffd43b' : '#f09c38';
-      }
-
-      ctx.font = '800 8.9px "Nunito Variable", system-ui, sans-serif';
-      const maxLabelW = 130;
-      let clippedLabel = labelText;
-      if (ctx.measureText(clippedLabel).width > maxLabelW) {
-        while (clippedLabel.length > 4 && ctx.measureText(`${clippedLabel}…`).width > maxLabelW) {
-          clippedLabel = clippedLabel.slice(0, -1);
-        }
-        clippedLabel = `${clippedLabel}…`;
-      }
-      const badgeW = turnsBadge ? ctx.measureText(turnsBadge).width + 8 : 0;
-      const subW = Math.max(pillW - 6, ctx.measureText(clippedLabel).width + badgeW + 18);
+      const subW = meta.subW;
       const subH = 14.5;
 
-      ctx.fillStyle = s.producing ? '#3a2a1d' : '#574837';
+      ctx.fillStyle = meta.hasProducing ? '#3a2a1d' : '#574837';
       ctx.strokeStyle = isSelected ? '#ffd43b' : '#1f150f';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -2355,30 +2752,27 @@ export class DioramaRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Subtle fill track along bottom of sub-pill
-      if (s.producing && pct > 0) {
-        ctx.fillStyle = accentColor;
-        ctx.fillRect(x - subW * 0.5 + 4, subY + subH * 0.5 - 2.4, Math.max(2, (subW - 8) * pct), 1.7);
+      if (meta.hasProducing && meta.pct > 0) {
+        ctx.fillStyle = meta.accentColor;
+        ctx.fillRect(x - subW * 0.5 + 4, subY + subH * 0.5 - 2.4, Math.max(2, (subW - 8) * meta.pct), 1.7);
       }
 
-      // Tiny colored status dot
-      ctx.fillStyle = s.producing ? accentColor : '#bfb09a';
+      ctx.fillStyle = meta.hasProducing ? meta.accentColor : '#bfb09a';
       ctx.beginPath();
       ctx.arc(x - subW * 0.5 + 7, subY - 0.5, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // What + Where label
-      ctx.fillStyle = s.producing ? '#fff6de' : '#dfd2ba';
+      ctx.font = '800 8.9px "Nunito Variable", system-ui, sans-serif';
+      ctx.fillStyle = meta.hasProducing ? '#fff6de' : '#dfd2ba';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(clippedLabel, x - subW * 0.5 + 12, subY - 0.5);
+      ctx.fillText(meta.clippedLabel, x - subW * 0.5 + 12, subY - 0.5);
 
-      // Turns remaining (+queue count)
-      if (turnsBadge) {
+      if (meta.turnsBadge) {
         ctx.fillStyle = '#ffe066';
         ctx.font = '900 8.9px "Nunito Variable", system-ui, sans-serif';
         ctx.textAlign = 'right';
-        ctx.fillText(turnsBadge, x + subW * 0.5 - 5.5, subY - 0.5);
+        ctx.fillText(meta.turnsBadge, x + subW * 0.5 - 5.5, subY - 0.5);
       }
     }
     ctx.restore();
@@ -2570,6 +2964,104 @@ export class DioramaRenderer {
     ctx.restore();
   }
 
+  private ensureYieldGlyphSprites(): HTMLCanvasElement[] | null {
+    if (this.yieldGlyphCanvases) return this.yieldGlyphCanvases;
+    if (typeof document === 'undefined') return null;
+    const sprites: HTMLCanvasElement[] = [];
+    for (let kind = 0; kind < 4; kind++) {
+      const c = document.createElement('canvas');
+      c.width = 24;
+      c.height = 24;
+      const gCtx = c.getContext('2d');
+      if (gCtx) {
+        gCtx.scale(2, 2);
+        this.drawYieldGlyph(gCtx, kind as 0 | 1 | 2 | 3, 6, 6);
+      }
+      sprites.push(c);
+    }
+    this.yieldGlyphCanvases = sprites;
+    return sprites;
+  }
+
+  private getYieldStripSprite(
+    food: number,
+    prod: number,
+    lore: number,
+    gold: number,
+    isWorked: boolean
+  ): HTMLCanvasElement | null {
+    const key = `${food}_${prod}_${lore}_${gold}_${isWorked ? 1 : 0}`;
+    const cached = this.yieldStripCache.get(key);
+    if (cached) return cached;
+    if (typeof document === 'undefined') return null;
+
+    const entries: { kind: 0 | 1 | 2 | 3; val: number }[] = [];
+    if (food > 0) entries.push({ kind: 0, val: food });
+    if (prod > 0) entries.push({ kind: 1, val: prod });
+    if (lore > 0) entries.push({ kind: 2, val: lore });
+    if (gold > 0) entries.push({ kind: 3, val: gold });
+    if (entries.length === 0) return null;
+
+    const pillH = 12.6;
+    const gap = 2.2;
+    const widths = entries.map((e) => (e.val >= 10 ? 23.5 : 19.6));
+    const totalW = widths.reduce((sum, w) => sum + w, 0) + gap * (entries.length - 1);
+    const padX = 4;
+    const padY = 4;
+    const scale = 2;
+
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((totalW + padX * 2) * scale);
+    c.height = Math.ceil((pillH + padY * 2) * scale);
+    const sCtx = c.getContext('2d');
+    if (!sCtx) return null;
+
+    sCtx.scale(scale, scale);
+    sCtx.translate(totalW * 0.5 + padX, pillH * 0.5 + padY);
+    sCtx.font = '900 9.2px "Nunito Variable", system-ui, sans-serif';
+    sCtx.textAlign = 'center';
+    sCtx.textBaseline = 'middle';
+
+    if (isWorked) {
+      sCtx.fillStyle = 'rgba(255, 232, 138, 0.34)';
+      sCtx.beginPath();
+      sCtx.roundRect(-totalW * 0.5 - 2.4, -pillH * 0.5 - 2.1, totalW + 4.8, pillH + 4.2, 8.5);
+      sCtx.fill();
+    }
+
+    const glyphs = this.ensureYieldGlyphSprites();
+    let cursorX = -totalW * 0.5;
+    for (let i = 0; i < entries.length; i++) {
+      const { kind, val } = entries[i];
+      const w = widths[i];
+      const rich = val >= 4;
+
+      sCtx.fillStyle = kind === 0 ? '#1f5e2e' : kind === 1 ? '#7d4010' : kind === 2 ? '#1a4d7d' : '#755008';
+      sCtx.strokeStyle = rich ? '#ffe066' : isWorked ? '#f2c95c' : INK;
+      sCtx.lineWidth = rich ? 1.55 : 1.3;
+      sCtx.beginPath();
+      sCtx.roundRect(cursorX, -pillH * 0.5, w, pillH, pillH * 0.5);
+      sCtx.fill();
+      sCtx.stroke();
+
+      if (glyphs?.[kind]) {
+        sCtx.drawImage(glyphs[kind], cursorX + 6.1 - 6, -6, 12, 12);
+      } else {
+        this.drawYieldGlyph(sCtx, kind, cursorX + 6.1, 0);
+      }
+
+      sCtx.fillStyle = '#fffdf5';
+      sCtx.fillText(String(val), cursorX + w - (val >= 10 ? 7.4 : 6.1), 0.55);
+      cursorX += w + gap;
+    }
+
+    if (this.yieldStripCache.size > 256) {
+      this.yieldStripCache.clear();
+    }
+    this.yieldStripCache.set(key, c);
+    return c;
+  }
+
   private drawTileYields(
     ctx: CanvasRenderingContext2D,
     state: GameState,
@@ -2577,72 +3069,50 @@ export class DioramaRenderer {
     settlementByKey: Map<string, Settlement>,
     occupied: Set<string>,
     worked: Set<string>,
-    zoom: number
+    zoom: number,
+    yieldsKey: string
   ): void {
     const player = state.factions.player;
+    if (this.tileYieldsCacheKey !== yieldsKey) {
+      this.tileYieldsCache.clear();
+      this.tileYieldsCacheKey = yieldsKey;
+    }
+
     const scale = Math.min(1.22, Math.max(0.88, 0.96 / Math.sqrt(zoom)));
-    const pillH = 12.6;
-    const gap = 2.2;
+    const padY = 4;
+    const spriteScale = 2;
 
     ctx.save();
-    ctx.font = '900 9.2px "Nunito Variable", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    for (const t of tiles) {
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
       if (t.vis === 0 || settlementByKey.has(t.key)) continue;
-      const y = getTileYields(t, player);
-      const entries: { kind: 0 | 1 | 2 | 3; val: number }[] = [];
-      if (y.food > 0) entries.push({ kind: 0, val: y.food });
-      if (y.prod > 0) entries.push({ kind: 1, val: y.prod });
-      if (y.lore > 0) entries.push({ kind: 2, val: y.lore });
-      if (y.gold > 0) entries.push({ kind: 3, val: y.gold });
-      if (entries.length === 0) continue;
+
+      let y = this.tileYieldsCache.get(t.key);
+      if (!y) {
+        y = getTileYields(t, player);
+        this.tileYieldsCache.set(t.key, y);
+      }
+      if (y.food <= 0 && y.prod <= 0 && y.lore <= 0 && y.gold <= 0) continue;
+
+      const isWorked = worked.has(t.key);
+      const strip = this.getYieldStripSprite(y.food, y.prod, y.lore, y.gold, isWorked);
+      if (!strip) continue;
 
       const top = hexToTopWorld(t);
       const hasUnit = occupied.has(t.key);
       const underBanner = hasUnit && settlementByKey.has(hexKey(t.q, t.r - 1));
-      const isWorked = worked.has(t.key);
-
       const anchorY = top.y + (underBanner ? 28.5 : hasUnit ? 26.5 : 24);
-      const widths = entries.map((e) => (e.val >= 10 ? 23.5 : 19.6));
-      const totalW = widths.reduce((sum, w) => sum + w, 0) + gap * (entries.length - 1);
 
-      ctx.save();
+      const logicalW = (strip.width / spriteScale) * scale;
+      const logicalH = (strip.height / spriteScale) * scale;
       ctx.globalAlpha = t.vis === 1 ? 0.72 : 0.96;
-      ctx.translate(top.x, anchorY);
-      ctx.scale(scale, scale);
-
-      if (isWorked) {
-        ctx.fillStyle = 'rgba(255, 232, 138, 0.34)';
-        ctx.beginPath();
-        ctx.roundRect(-totalW * 0.5 - 2.4, -pillH * 0.5 - 2.1, totalW + 4.8, pillH + 4.2, 8.5);
-        ctx.fill();
-      }
-
-      let cursorX = -totalW * 0.5;
-      for (let i = 0; i < entries.length; i++) {
-        const { kind, val } = entries[i];
-        const w = widths[i];
-        const rich = val >= 4;
-
-        ctx.fillStyle = kind === 0 ? '#1f5e2e' : kind === 1 ? '#7d4010' : kind === 2 ? '#1a4d7d' : '#755008';
-        ctx.strokeStyle = rich ? '#ffe066' : isWorked ? '#f2c95c' : INK;
-        ctx.lineWidth = rich ? 1.55 : 1.3;
-        ctx.beginPath();
-        ctx.roundRect(cursorX, -pillH * 0.5, w, pillH, pillH * 0.5);
-        ctx.fill();
-        ctx.stroke();
-
-        const ix = cursorX + 6.1;
-        this.drawYieldGlyph(ctx, kind, ix, 0);
-
-        ctx.fillStyle = '#fffdf5';
-        ctx.fillText(String(val), cursorX + w - (val >= 10 ? 7.4 : 6.1), 0.55);
-
-        cursorX += w + gap;
-      }
-      ctx.restore();
+      ctx.drawImage(
+        strip,
+        top.x - logicalW * 0.5,
+        anchorY - (12.6 * 0.5 + padY) * scale,
+        logicalW,
+        logicalH
+      );
     }
     ctx.restore();
   }
@@ -2709,37 +3179,47 @@ export class DioramaRenderer {
     ctx.restore();
   }
 
-  private ensureFogPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
-    if (!this.fog && this.parchment?.naturalWidth) {
+  private ensureParchmentPatternCanvas(): HTMLCanvasElement | null {
+    if (!this.parchmentPatternCanvas && this.parchment?.naturalWidth) {
       const patCanvas = document.createElement('canvas');
       patCanvas.width = 225;
       patCanvas.height = 225;
       const pCtx = patCanvas.getContext('2d');
       if (pCtx) {
         pCtx.drawImage(this.parchment, 0, 0, 225, 225);
-        this.fog = ctx.createPattern(patCanvas, 'repeat');
-      } else {
-        this.fog = ctx.createPattern(this.parchment, 'repeat');
       }
+      this.parchmentPatternCanvas = patCanvas;
+    }
+    return this.parchmentPatternCanvas;
+  }
+
+  private ensureFogPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+    if (!this.fog) {
+      const patCanvas = this.ensureParchmentPatternCanvas();
+      if (patCanvas) this.fog = ctx.createPattern(patCanvas, 'repeat');
     }
     return this.fog;
   }
 
-  private drawFogBoundary(ctx: CanvasRenderingContext2D, state: GameState, tiles: Tile[]): void {
-    const fogFill = this.ensureFogPattern(ctx) ?? '#e2d1ae';
+  private drawFogBoundary(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    tiles: Tile[],
+    fogFill: CanvasPattern | string
+  ): void {
     ctx.save();
 
     // 1. Re-mask uncharted tiles above terrain so southern cliff overhangs and tall mountain/tree tips never leak into fog
     ctx.beginPath();
     let hasFogTile = false;
+    const mr = HEX_SIZE + 3.5;
     for (const tile of tiles) {
       if (tile.vis !== 0) continue;
       hasFogTile = true;
       const { x, y } = hexToWorld(tile.q, tile.r);
-      for (let i = 0; i < 6; i++) {
-        const p = hexCorner(x, y + 6, HEX_SIZE + 3.5, i, HEX_Y_SCALE);
-        if (i === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
+      ctx.moveTo(x + mr * HEX_COS[0], y + 6 + mr * HEX_SIN[0]);
+      for (let i = 1; i < 6; i++) {
+        ctx.lineTo(x + mr * HEX_COS[i], y + 6 + mr * HEX_SIN[i]);
       }
       ctx.closePath();
     }
@@ -2748,8 +3228,9 @@ export class DioramaRenderer {
       ctx.fill();
     }
 
-    // 2. Soft illustrated cloud puffs along the frontier between explored land/sea and fog or map rim
+    // 2. Soft illustrated cloud puffs along the frontier between explored land/sea and fog or map rim (batched in two passes!)
     const puffOffsets = [0.22, 0.5, 0.78];
+    const outerPuffs: { x: number; y: number; rx: number; ry: number }[] = [];
     for (const tile of tiles) {
       if (tile.vis === 0) continue;
       const top = hexToTopWorld(tile);
@@ -2758,10 +3239,13 @@ export class DioramaRenderer {
         const nt = state.tiles[hexKey(tile.q + nd.q, tile.r + nd.r)];
         if (nt && nt.vis > 0) continue;
 
-        const p0 = hexCorner(top.x, top.y, HEX_SIZE + 1, d, HEX_Y_SCALE);
-        const p1 = hexCorner(top.x, top.y, HEX_SIZE + 1, (d + 1) % 6, HEX_Y_SCALE);
-        const mx = (p0.x + p1.x) * 0.5;
-        const my = (p0.y + p1.y) * 0.5;
+        const p0x = top.x + (HEX_SIZE + 1) * HEX_COS[d];
+        const p0y = top.y + (HEX_SIZE + 1) * HEX_SIN[d];
+        const next = (d + 1) % 6;
+        const p1x = top.x + (HEX_SIZE + 1) * HEX_COS[next];
+        const p1y = top.y + (HEX_SIZE + 1) * HEX_SIN[next];
+        const mx = (p0x + p1x) * 0.5;
+        const my = (p0y + p1y) * 0.5;
         const outLen = Math.hypot(mx - top.x, my - top.y) || 1;
         const ox = (mx - top.x) / outLen;
         const oy = (my - top.y) / outLen;
@@ -2769,22 +3253,33 @@ export class DioramaRenderer {
         for (let pi = 0; pi < puffOffsets.length; pi++) {
           const u = puffOffsets[pi];
           const seed = Math.abs(Math.sin(tile.q * 12.7 + tile.r * 31.3 + d * 7.1 + pi * 5.3));
-          const px = p0.x + (p1.x - p0.x) * u + ox * (5 + seed * 4);
-          const py = p0.y + (p1.y - p0.y) * u + oy * (5 + seed * 4);
+          const px = p0x + (p1x - p0x) * u + ox * (5 + seed * 4);
+          const py = p0y + (p1y - p0y) * u + oy * (5 + seed * 4);
           const rx = 14 + seed * 7;
           const ry = rx * HEX_Y_SCALE;
-
-          ctx.fillStyle = 'rgba(226, 209, 174, 0.88)';
-          ctx.beginPath();
-          ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = 'rgba(244, 234, 210, 0.56)';
-          ctx.beginPath();
-          ctx.ellipse(px - 2, py - 2, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
-          ctx.fill();
+          outerPuffs.push({ x: px, y: py, rx, ry });
         }
       }
+    }
+
+    if (outerPuffs.length > 0) {
+      ctx.fillStyle = 'rgba(226, 209, 174, 0.88)';
+      ctx.beginPath();
+      for (const p of outerPuffs) {
+        ctx.moveTo(p.x + p.rx, p.y);
+        ctx.ellipse(p.x, p.y, p.rx, p.ry, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(244, 234, 210, 0.56)';
+      ctx.beginPath();
+      for (const p of outerPuffs) {
+        const irx = p.rx * 0.68;
+        const iry = p.ry * 0.68;
+        ctx.moveTo(p.x - 2 + irx, p.y - 2);
+        ctx.ellipse(p.x - 2, p.y - 2, irx, iry, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
     }
     ctx.restore();
   }
